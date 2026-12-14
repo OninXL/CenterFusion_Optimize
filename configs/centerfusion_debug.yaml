@@ -26,26 +26,21 @@ DATASET:
   COLOR_AUG: true               # color augmenation from CornerNet
   TRAIN_SPLIT: 'mini_val'            # ['train','mini_train']
   VAL_SPLIT: 'mini_val'              # ['val','mini_val','test']
-  RADAR_PC: true                # use radar point cloud
   MAX_PC: 1000                  # maximum number of points in the point cloud
   MAX_PC_DIST: 60.0            # remove points beyond max_pc_dist (meters)
   PC_Z_OFFSET: 0.0              # raise all Radar points in z direction
   PC_ROI_METHOD: 'pillars'      # pillars or heatmap
   PILLAR_DIMS: (1.5, 0.2, 0.2)  # Radar pillar dimensions (h,w,l)
-  ONE_HOT_PC: false
   DECOUPLE_REP: false           # decouple representation of object from MonoFlex
   HEATMAP_REP: 2d              # ['2d', '3d']
 
 MODEL:
-  LOAD_DIR: "models/centerfusion_e230.pt" #'models/CenterFusion_e230.pth'
+  LOAD_DIR: "models/centerfusion_e230.pt"
   ARCH: "dla_34"                  # model architecture
   FREEZE_BACKBONE: true         # freeze the backbone network and only train heads
-  FUSION_STRATEGY: 'middle'     # ['early', 'middle']
   NORM_EVAL: false               # freeze the backbone batchnorm during training
-  NORM_2D: false                 # normalize any 2D input/output
   DEFREEZE: 170                 # epoch to defreeze backbone (-1: no defreeze)
   INPUT_SIZE: (448, 800)
-  FRUSTUM: true                 # Enable frustum association
   K: 100                        # max number of output objects
   DLA:
     NODE: "DeformConv"          # [DeformConv | GlobalConv | Conv]
@@ -59,10 +54,6 @@ LOSS_WEIGHTS:
   ROTATION: 1.0                 # orientation
   NUSCENES_ATT: 1.0             # nuscenes attribute
   VELOCITY: 1.0                 # velocity
-  BBOX_2D: 0.0                  # 2d bounding box
-  BBOX_3D: 0.0                  # 3d bounding box  
-  LIDAR_DEPTH: 0.0              # auxiliary lidar depth loss
-  RADAR_DEPTH: 0.0              # auxiliary radar depth loss
 
 TRAIN:
   BATCH_SIZE: 8
@@ -76,7 +67,6 @@ TRAIN:
   LR_SCHEDULER: StepLR               # CLR | StepLR
   SAVE_INTERVALS: 10              # interval to save model
   VAL_INTERVALS: 1                # number of epochs to run validation
-  SCALE_FACTOR: 16
   UNCERTAINTY_LOSS: false         # enable auxiliary uncertainty depth loss
 
 TEST:

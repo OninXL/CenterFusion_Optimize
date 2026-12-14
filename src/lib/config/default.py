@@ -30,13 +30,11 @@ _Cfg.DATASET.FLIP = 0.5             # flip augmentation factor
 _Cfg.DATASET.COLOR_AUG = True       # color augmenation from CornerNet
 _Cfg.DATASET.TRAIN_SPLIT = 'train'  # ['train','mini_train']
 _Cfg.DATASET.VAL_SPLIT = 'mini_val' # ['val','mini_val','test']
-_Cfg.DATASET.RADAR_PC = True               # use radar point cloud
 _Cfg.DATASET.MAX_PC = 1000                 # maximum number of points in the point cloud
 _Cfg.DATASET.MAX_PC_DIST = 60.0            # remove points beyond max_pc_dist (meters)
 _Cfg.DATASET.PC_Z_OFFSET = 0.0             # raise all Radar points in z direction
 _Cfg.DATASET.PC_ROI_METHOD = 'pillars'     # pillars or heatmap
 _Cfg.DATASET.PILLAR_DIMS = (1.5,0.2,0.2)   # Radar pillar dimensions (h,w,l)
-_Cfg.DATASET.ONE_HOT_PC = False            # use one-hot encoding for Radar point cloud features
 _Cfg.DATASET.DECOUPLE_REP = False          # decouple representation of 3D objects from MonoFlex
 _Cfg.DATASET.HEATMAP_REP = "2d"            # ["2d", "3d"]
 
@@ -45,10 +43,8 @@ _Cfg.MODEL.LOAD_DIR = ''
 _Cfg.MODEL.ARCH = "dla_34"              # model architecture
 _Cfg.MODEL.FREEZE_BACKBONE = False      # freeze the backbone network and only train heads
 _Cfg.MODEL.NORM_EVAL = False            # freeze the backbone batchnorm during training
-_Cfg.MODEL.NORM_2D = False               # normalize any 2D input/output
 _Cfg.MODEL.DEFREEZE = -1                # number of epochs to defreeze backbone (-1 disable)
-_Cfg.MODEL.FUSION_STRATEGY = 'middle'   # ['early','middle']
-_Cfg.MODEL.FRUSTUM = True               # Enable frustum association
+# CenterFusion always associates radar points with camera detections.
 _Cfg.MODEL.FRUSTUM_ADAPTIVE = False     # adaptive ROI half-width: size term + k * sigma (needs TRAIN.UNCERTAINTY_LOSS)
 _Cfg.MODEL.FRUSTUM_SIGMA_K = 2.0        # k in thr = size/2 + k * exp(log_sigma); Laplace coverage 1 - exp(-k)
 _Cfg.MODEL.FRUSTUM_THRESH_MIN = 1.0     # lower clamp of ROI half-width (meters)
@@ -70,10 +66,6 @@ _Cfg.LOSS_WEIGHTS.DIMENSION_3D = 1.     # 3d bounding box size
 _Cfg.LOSS_WEIGHTS.ROTATION = 1.         # orientation
 _Cfg.LOSS_WEIGHTS.NUSCENES_ATT = 1.     # nuscenes attribute
 _Cfg.LOSS_WEIGHTS.VELOCITY = 1.         # velocity
-_Cfg.LOSS_WEIGHTS.BBOX_2D = 0.          # 2d bounding box
-_Cfg.LOSS_WEIGHTS.BBOX_3D = 0.          # 3d bounding box
-_Cfg.LOSS_WEIGHTS.LIDAR_DEPTH = 0.      # auxiliary lidar depth loss
-_Cfg.LOSS_WEIGHTS.RADAR_DEPTH = 0.      # auxiliary radar depth loss
 
 _Cfg.TRAIN = CN()
 _Cfg.TRAIN.BATCH_SIZE = 26
@@ -86,7 +78,6 @@ _Cfg.TRAIN.LR = 2.5e-4
 _Cfg.TRAIN.LR_STEP = (50,)          # drop learning rate step
 _Cfg.TRAIN.SAVE_INTERVALS = 10      # interval to save model
 _Cfg.TRAIN.VAL_INTERVALS = 10       # number of epochs to run validation
-_Cfg.TRAIN.SCALE_FACTOR = 16
 _Cfg.TRAIN.LR_SCHEDULER = "StepLR"     # ['CLR', 'StepLR']
 _Cfg.TRAIN.UNCERTAINTY_LOSS = False # enable aleatoric uncertainty loss
 

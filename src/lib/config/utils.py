@@ -3,6 +3,10 @@ import os
 import warnings
 
 
+# nuScenes heads that consume image features and the three radar channels.
+FUSION_HEADS = {"nuscenes_att": 8, "velocity": 3, "depth2": 1, "rotation2": 8}
+
+
 def updateConfig(config, args):
     """
     Update config with args
@@ -20,43 +24,11 @@ def updateConfig(config, args):
         config.merge_from_file(args.cfg)
     config.merge_from_list(args.opts)
 
-    if config.DATASET.RADAR_PC:
-        if config.MODEL.FRUSTUM and config.MODEL.FUSION_STRATEGY != "middle":
-            warnings.warn(
-                "Frustum association is only available for radar point cloud fusion with middle strategy."
-            )
-            warnings.warn("Disabling frustum association...")
-            config.MODEL.FRUSTUM = False
-
-        config.DATASET.PC_REVERSE = False
-        if config.DATASET.PC_ROI_METHOD != "points":
-            config.DATASET.PC_REVERSE = True
-
-    else:
-        if config.MODEL.FRUSTUM:
-            warnings.warn(
-                "Frustum association is only available for radar point cloud fusion."
-            )
-            warnings.warn("Disabling frustum association...")
-            config.MODEL.FRUSTUM = False
-
-        if config.MODEL.FUSION_STRATEGY is not None:
-            warnings.warn(
-                "Fusion strategy is only available for radar point cloud fusion."
-            )
-            warnings.warn("Disabling fusion strategy...")
-            config.MODEL.FUSION_STRATEGY = None
-
-    # Adaptive ROI dependencies: needs frustum association and the uncertainty head
-    if config.MODEL.FRUSTUM_ADAPTIVE:
-        if not config.MODEL.FRUSTUM:
-            warnings.warn("FRUSTUM_ADAPTIVE requires MODEL.FRUSTUM. Disabling it...")
-            config.MODEL.FRUSTUM_ADAPTIVE = False
-        elif not config.TRAIN.UNCERTAINTY_LOSS:
-            warnings.warn(
-                "FRUSTUM_ADAPTIVE requires TRAIN.UNCERTAINTY_LOSS (uncertainty head). Disabling it..."
-            )
-            config.MODEL.FRUSTUM_ADAPTIVE = False
+    if config.MODEL.FRUSTUM_ADAPTIVE and not config.TRAIN.UNCERTAINTY_LOSS:
+        warnings.warn(
+            "FRUSTUM_ADAPTIVE requires TRAIN.UNCERTAINTY_LOSS (uncertainty head). Disabling it..."
+        )
+        config.MODEL.FRUSTUM_ADAPTIVE = False
     if config.MODEL.FRUSTUM_ALIGN_TRAIN and not config.MODEL.FRUSTUM_ADAPTIVE:
         warnings.warn("FRUSTUM_ALIGN_TRAIN requires FRUSTUM_ADAPTIVE. Disabling it...")
         config.MODEL.FRUSTUM_ALIGN_TRAIN = False
@@ -105,21 +77,13 @@ def updateConfigHeads(config):
         "amodal_offset": 2,
     }
 
-    # Other heads
-    if config.DATASET.DATASET == "nuscenes":
-        heads.update({"nuscenes_att": 8, "velocity": 3})
-
-    # Point cloud heads
-    if config.DATASET.RADAR_PC and config.MODEL.FUSION_STRATEGY == "middle":
-        heads.update({"depth2": 1, "rotation2": 8})
+    heads.update(FUSION_HEADS)
 
     # Aleatoric uncertainty heads
     if config.TRAIN.UNCERTAINTY_LOSS:
         heads.update({"uncertainty": 1})
 
-    config.heads = CN()
-    for k, v in heads.items():
-        exec(f"config.heads.{k} = {v}")
+    config.heads = CN(heads)
 
 
 def updateConfigHeadsWeights(config):
@@ -132,12 +96,15 @@ def updateConfigHeadsWeights(config):
     Returns:
         None
     """
+    # Head name -> loss weight. Note that this is NOT one-to-one with the yaml keys:
+    #   reg + amodal_offset share AMODAL_OFFSET; depth + depth2 share DEPTH;
+    #   rotation + rotation2 share ROTATION. The `uncertainty` head has no weight of
+    #   its own: its loss is multiplied by the depth weight in GenericLoss.
     weightDict = {
         # 2D head-weights
         "heatmap": config.LOSS_WEIGHTS.HEATMAP,
         "widthHeight": config.LOSS_WEIGHTS.DIMENSION_2D,
         "reg": config.LOSS_WEIGHTS.AMODAL_OFFSET,
-        "bbox2d": config.LOSS_WEIGHTS.BBOX_2D,
         # 3D head-weights
         "depth": config.LOSS_WEIGHTS.DEPTH,
         "depth2": config.LOSS_WEIGHTS.DEPTH,
@@ -145,16 +112,11 @@ def updateConfigHeadsWeights(config):
         "rotation2": config.LOSS_WEIGHTS.ROTATION,
         "dimension": config.LOSS_WEIGHTS.DIMENSION_3D,
         "amodal_offset": config.LOSS_WEIGHTS.AMODAL_OFFSET,
-        "bbox3d": config.LOSS_WEIGHTS.BBOX_3D,
-        "lidar_depth": config.LOSS_WEIGHTS.LIDAR_DEPTH,
-        "radar_depth": config.LOSS_WEIGHTS.RADAR_DEPTH,
         # other head-weights
         "nuscenes_att": config.LOSS_WEIGHTS.NUSCENES_ATT,
         "velocity": config.LOSS_WEIGHTS.VELOCITY,
     }
-    config.weights = CN()
-    for k, v in weightDict.items():
-        exec(f"config.weights.{k} = {v}")
+    config.weights = CN(weightDict)
 
 
 def updateConvNumOfHeads(config):
@@ -167,19 +129,10 @@ def updateConvNumOfHeads(config):
     Returns:
         None
     """
-    head_conv = {head: [256] for head in config.heads}
-
-    if config.DATASET.RADAR_PC:
-        if config.MODEL.FUSION_STRATEGY == "middle":
-            head_conv.update({"depth2": [256, 256, 256], "rotation2": [256, 256, 256]})
-        if config.DATASET.DATASET == "nuscenes":
-            head_conv.update(
-                {"velocity": [256, 256, 256], "nuscenes_att": [256, 256, 256]}
-            )
-
-    config.head_conv = CN()
-    for k, v in head_conv.items():
-        exec(f"config.head_conv.{k} = {v}")
+    config.head_conv = CN({
+        head: [256, 256, 256] if head in FUSION_HEADS else [256]
+        for head in config.heads
+    })
 
 
 def updateDatasetAndModelConfig(config, dataset, output_dir=None):
