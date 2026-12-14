@@ -322,9 +322,10 @@ def getDistanceThresh(calib, center, dim, alpha):
 
     yaw = cvtAlphaToYaw(alpha, center[..., 0], calib[..., 0, 2], calib[..., 0, 0])
     corners_3d = get3DCorners(dim, yaw)
+    # half of the object's extent along the depth axis: (max - min) / 2
     dist_thresh = (
-        lib_max(corners_3d[..., 2], -1) - lib_min(corners_3d[..., 2], -1) / 2.0
-    )
+        lib_max(corners_3d[..., 2], -1) - lib_min(corners_3d[..., 2], -1)
+    ) / 2.0
     return dist_thresh
 
 
@@ -378,6 +379,17 @@ def getPcFrustumHeatmap(output, pc_dep, calib, config):
         dim=2,
     )  # B x K x 2
     distanceThreshold = getDistanceThresh(calib, center, dimension, alpha)  # B x K
+
+    # Adaptive ROI: half-width = size term + k * sigma (sigma = exp(log-scale), detached)
+    if getattr(config.MODEL, "FRUSTUM_ADAPTIVE", False) and "uncertainty" in output:
+        logSigma = transposeAndGetFeature(output["uncertainty"].detach(), indices)
+        logSigma = torch.clamp(logSigma.view(batch, K), min=-10, max=10)
+        sigma = torch.exp(logSigma)  # B x K, meters
+        distanceThreshold = torch.clamp(
+            distanceThreshold + config.MODEL.FRUSTUM_SIGMA_K * sigma,
+            min=config.MODEL.FRUSTUM_THRESH_MIN,
+            max=config.MODEL.FRUSTUM_THRESH_MAX,
+        )
 
     # Draw heatmap
     for batch in range(len(bboxes)):
@@ -467,12 +479,12 @@ def cvtPcDepthToHeatmap(pc_hm, pc_dep, depth, bbox, distanceThreshold, max_pc_di
 
             w = bbox[2] - bbox[0]
             w_interval = 0.3 * w  # Heatmap to box ratio is 0.3
-            w_min = int(center[0] - w_interval / 2.0)
+            w_min = max(0, int(center[0] - w_interval / 2.0))
             w_max = int(center[0] + w_interval / 2.0)
 
             h = bbox[3] - bbox[1]
             h_interval = 0.3 * h  # Heatmap to box ratio is 0.3
-            h_min = int(center[1] - h_interval / 2.0)
+            h_min = max(0, int(center[1] - h_interval / 2.0))
             h_max = int(center[1] + h_interval / 2.0)
 
             pc_hm[0, h_min : h_max + 1, w_min : w_max + 1 + 1] = dist

@@ -49,6 +49,12 @@ _Cfg.MODEL.NORM_2D = False               # normalize any 2D input/output
 _Cfg.MODEL.DEFREEZE = -1                # number of epochs to defreeze backbone (-1 disable)
 _Cfg.MODEL.FUSION_STRATEGY = 'middle'   # ['early','middle']
 _Cfg.MODEL.FRUSTUM = True               # Enable frustum association
+_Cfg.MODEL.FRUSTUM_ADAPTIVE = False     # adaptive ROI half-width: size term + k * sigma (needs TRAIN.UNCERTAINTY_LOSS)
+_Cfg.MODEL.FRUSTUM_SIGMA_K = 2.0        # k in thr = size/2 + k * exp(log_sigma); Laplace coverage 1 - exp(-k)
+_Cfg.MODEL.FRUSTUM_THRESH_MIN = 1.0     # lower clamp of ROI half-width (meters)
+_Cfg.MODEL.FRUSTUM_THRESH_MAX = 10.0    # upper clamp of ROI half-width (meters)
+_Cfg.MODEL.FRUSTUM_ALIGN_TRAIN = False  # train-time ROI mimics inference: noisy GT depth + (size + k*b) half-width (needs FRUSTUM_ADAPTIVE)
+_Cfg.MODEL.FRUSTUM_TRAIN_SIGMA_REL = 0.05  # simulated Laplace scale b = rel * depth (stands in for exp(uncertainty) in the dataloader)
 _Cfg.MODEL.K = 100                      # max number of output objects
 _Cfg.MODEL.INPUT_SIZE = (448, 800)
 

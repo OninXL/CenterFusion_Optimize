@@ -677,10 +677,26 @@ class GenericDataset(torch.utils.data.Dataset):
                 np.array(ann["dimension"]).reshape(1, 1, 3),
                 np.array(ann["alpha"]).reshape(1, 1, 1),
             )[0, 0]
+            roiDepth = ann["depth"]
+            modelCfg = self.config.MODEL
+            if (
+                getattr(modelCfg, "FRUSTUM_ADAPTIVE", False)
+                and getattr(modelCfg, "FRUSTUM_ALIGN_TRAIN", False)
+                and "train" in self.split
+            ):
+                # Mimic inference: noisy depth + (size term + k * b), b ~ simulated Laplace scale
+                gtDepth = float(np.ravel(roiDepth)[0])
+                b = max(modelCfg.FRUSTUM_TRAIN_SIGMA_REL * gtDepth, 1e-3)
+                roiDepth = max(gtDepth + np.random.laplace(0.0, b), 0.0)
+                distanceThreshold = np.clip(
+                    distanceThreshold + modelCfg.FRUSTUM_SIGMA_K * b,
+                    modelCfg.FRUSTUM_THRESH_MIN,
+                    modelCfg.FRUSTUM_THRESH_MAX,
+                )
             cvtPcDepthToHeatmap(
                 item["pc_hm"],
                 item["pc_dep"],
-                ann["depth"],
+                roiDepth,
                 bbox,
                 distanceThreshold,
                 self.config.DATASET.MAX_PC_DIST,

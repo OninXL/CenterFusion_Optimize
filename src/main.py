@@ -47,7 +47,7 @@ def main():
         raise RuntimeError(errorMsg)
 
     # Reduce some precision to speed up training if GPU is Ampere
-    if torch.cuda.get_device_capability()[0] >= 8:
+    if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8:
         torch.set_float32_matmul_precision("high")
 
     dataset = getDataset(config.DATASET.DATASET)

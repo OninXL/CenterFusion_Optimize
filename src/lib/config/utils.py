@@ -47,6 +47,22 @@ def updateConfig(config, args):
             warnings.warn("Disabling fusion strategy...")
             config.MODEL.FUSION_STRATEGY = None
 
+    # Adaptive ROI dependencies: needs frustum association and the uncertainty head
+    if config.MODEL.FRUSTUM_ADAPTIVE:
+        if not config.MODEL.FRUSTUM:
+            warnings.warn("FRUSTUM_ADAPTIVE requires MODEL.FRUSTUM. Disabling it...")
+            config.MODEL.FRUSTUM_ADAPTIVE = False
+        elif not config.TRAIN.UNCERTAINTY_LOSS:
+            warnings.warn(
+                "FRUSTUM_ADAPTIVE requires TRAIN.UNCERTAINTY_LOSS (uncertainty head). Disabling it..."
+            )
+            config.MODEL.FRUSTUM_ADAPTIVE = False
+    if config.MODEL.FRUSTUM_ALIGN_TRAIN and not config.MODEL.FRUSTUM_ADAPTIVE:
+        warnings.warn("FRUSTUM_ALIGN_TRAIN requires FRUSTUM_ADAPTIVE. Disabling it...")
+        config.MODEL.FRUSTUM_ALIGN_TRAIN = False
+    if config.MODEL.FRUSTUM_THRESH_MIN > config.MODEL.FRUSTUM_THRESH_MAX:
+        raise ValueError("MODEL.FRUSTUM_THRESH_MIN must be <= FRUSTUM_THRESH_MAX")
+
     if config.TRAIN.WARM_EPOCHS:
         if config.TRAIN.LR_SCHEDULER != "StepLR":
             warnings.warn("Warmup epochs are only available for StepLR scheduler.")
