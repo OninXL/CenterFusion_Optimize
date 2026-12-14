@@ -381,7 +381,7 @@ def getPcFrustumHeatmap(output, pc_dep, calib, config):
     distanceThreshold = getDistanceThresh(calib, center, dimension, alpha)  # B x K
 
     # Adaptive ROI: half-width = size term + k * sigma (sigma = exp(log-scale), detached)
-    if getattr(config.MODEL, "FRUSTUM_ADAPTIVE", False) and "uncertainty" in output:
+    if config.MODEL.FRUSTUM_ADAPTIVE:
         logSigma = transposeAndGetFeature(output["uncertainty"].detach(), indices)
         logSigma = torch.clamp(logSigma.view(batch, K), min=-10, max=10)
         sigma = torch.exp(logSigma)  # B x K, meters
@@ -447,34 +447,27 @@ def cvtPcDepthToHeatmap(pc_hm, pc_dep, depth, bbox, distanceThreshold, max_pc_di
     )
 
     roi = pc_dep[:, bbox_int[1] : bbox_int[3] + 1, bbox_int[0] : bbox_int[2] + 1]
-    enableVel = len(roi) == 3
-    if enableVel:
-        pc_dep, vel_x, vel_z = roi[0], roi[1], roi[2]
-    else:
-        pc_dep = roi[0]
+    pc_dep, vel_x, vel_z = roi
 
     nonZeroIndex = nonzero(pc_dep)
     if len(nonZeroIndex[0]) > 0:
         nonZero_pc_dep = pc_dep[nonZeroIndex]
-        if enableVel:
-            nonZero_vel_x = vel_x[nonZeroIndex]
-            nonZero_vel_z = vel_z[nonZeroIndex]
+        nonZero_vel_x = vel_x[nonZeroIndex]
+        nonZero_vel_z = vel_z[nonZeroIndex]
 
         # Get points within distance threshold
         within_thresh = (nonZero_pc_dep < depth + distanceThreshold) & (
             nonZero_pc_dep > max(0, depth - distanceThreshold)
         )
         pc_dep_match = nonZero_pc_dep[within_thresh]
-        if enableVel:
-            vel_x_match = nonZero_vel_x[within_thresh]
-            vel_z_match = nonZero_vel_z[within_thresh]
+        vel_x_match = nonZero_vel_x[within_thresh]
+        vel_z_match = nonZero_vel_z[within_thresh]
 
         if len(pc_dep_match) > 0:
             arg_min = lib.argmin(pc_dep_match)
             dist = pc_dep_match[arg_min]
-            if enableVel:
-                vx = vel_x_match[arg_min]
-                vz = vel_z_match[arg_min]
+            vx = vel_x_match[arg_min]
+            vz = vel_z_match[arg_min]
             dist /= max_pc_dist  # normalize depth
 
             w = bbox[2] - bbox[0]
@@ -488,6 +481,5 @@ def cvtPcDepthToHeatmap(pc_hm, pc_dep, depth, bbox, distanceThreshold, max_pc_di
             h_max = int(center[1] + h_interval / 2.0)
 
             pc_hm[0, h_min : h_max + 1, w_min : w_max + 1 + 1] = dist
-            if enableVel:
-                pc_hm[1, h_min : h_max + 1, w_min : w_max + 1 + 1] = vx
-                pc_hm[2, h_min : h_max + 1, w_min : w_max + 1 + 1] = vz
+            pc_hm[1, h_min : h_max + 1, w_min : w_max + 1 + 1] = vx
+            pc_hm[2, h_min : h_max + 1, w_min : w_max + 1 + 1] = vz

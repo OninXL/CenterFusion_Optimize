@@ -26,13 +26,11 @@ from utils.pointcloud import map_pointcloud_to_image
 from utils.pointcloud import RadarPointCloudWithVelocity as RadarPointCloud
 from utils.image import getGaussianRadius
 from utils.utils import safe_run, createFolder
-from config import config, updateDatasetAndModelConfig
 
 
 class nuScenes(GenericDataset):
     default_resolution = [900, 1600]
     num_categories = 10
-    focal_length = 1200
     max_objs = 128
 
     class_name = [
@@ -110,7 +108,11 @@ class nuScenes(GenericDataset):
     mean = np.array([0.40789654, 0.44719302, 0.47026115], dtype=np.float32)
     std = np.array([0.28863828, 0.27408164, 0.27809835], dtype=np.float32)
 
-    def __init__(self, config, split):
+    def __init__(self, config, split=None):
+        if split is None:
+            # Live inference only needs projection and normalization, no annotations.
+            super().__init__(config)
+            return
         data_dir = os.path.join(config.DATASET.ROOT, "nuscenes")
         ann_path = os.path.join(data_dir, "annotations", "{}.json").format(split)
         print(f"self.SPLITS[split]: {self.SPLITS[split]}")
@@ -152,7 +154,6 @@ class nuScenes(GenericDataset):
             img_info
         ), "Missing required keys"
 
-        radar_pc = None
         sensor_name = self.SENSOR_NAME[img_info["sensor_id"]]
         sample_token = img_info["sample_token"]
 
@@ -166,46 +167,8 @@ class nuScenes(GenericDataset):
         with open(radarFile, "rb") as f:
             radar_pc = np.array(pickle.load(f))
 
-        if radar_pc is None:
-            return None, None, None, None
-
-        # get distance to points
-        depth = radar_pc[2, :]
-        maxDistance = self.config.DATASET.MAX_PC_DIST
-
-        # filter points by distance
-        if maxDistance > 0:
-            mask = depth <= maxDistance
-            radar_pc = radar_pc[:, mask]
-            depth = depth[mask]
-
-        # add z offset to radar points / raise all Radar points in z direction
-        if self.config.DATASET.PC_Z_OFFSET != 0:
-            radar_pc[1, :] -= self.config.DATASET.PC_Z_OFFSET
-
-        # map points to the image and filter ones outside
-        pc_2d, mask = map_pointcloud_to_image(
-            radar_pc,
-            np.array(img_info["camera_intrinsic"]),
-            img_shape=(img_info["width"], img_info["height"]),
-        )
-        pc_3d = radar_pc[:, mask]
-
-        # sort points by distance
-        index = np.argsort(pc_2d[2, :])
-        if not self.config.DATASET.PC_REVERSE:
-            index = index[::-1]
-        pc_2d = pc_2d[:, index]
-        pc_3d = pc_3d[:, index]
-
-        # flip points if image is flipped
-        if isFlipped:
-            pc_2d[0, :] = img.shape[1] - 1 - pc_2d[0, :]
-            pc_3d[0, :] *= -1  # flipping the x dimension
-            pc_3d[8, :] *= -1  # flipping x velocity (x is right, z is front)
-
-        pc_2d, pc_3d, pc_dep = self.processPointCloud(
-            pc_2d, pc_3d, img, transMatInput, transMatOutput, img_info
+        pc_2d, pc_3d, pc_dep = self.projectRadar(
+            radar_pc, img, img_info, transMatInput, transMatOutput, isFlipped
         )
         pc_N = np.array(pc_2d.shape[1])
 
@@ -218,20 +181,65 @@ class nuScenes(GenericDataset):
 
         return pc_z, pc_N, pc_dep, pc_3dz
 
-    def getDepthMap(self, maxDistance: int, isOneHot: bool) -> np.ndarray:
+    def projectRadar(
+        self, radar_pc, img, img_info, transMatInput, transMatOutput, isFlipped=False
+    ):
+        """Project camera-frame radar returns identically for datasets and deployment."""
+        if not isinstance(radar_pc, np.ndarray) or radar_pc.ndim != 2 or radar_pc.shape[0] < 10:
+            raise ValueError("Expected radar points with xyz and velocity rows 8 and 9")
+        # get distance to points
+        depth = radar_pc[2, :]
+        maxDistance = self.config.DATASET.MAX_PC_DIST
+
+        # filter points by distance
+        if maxDistance > 0:
+            mask = depth <= maxDistance
+            radar_pc = radar_pc[:, mask]
+
+        # add z offset to radar points / raise all Radar points in z direction
+        if self.config.DATASET.PC_Z_OFFSET != 0:
+            radar_pc = radar_pc.copy()
+            radar_pc[1, :] -= self.config.DATASET.PC_Z_OFFSET
+
+        # map points to the image and filter ones outside
+        pc_2d, mask = map_pointcloud_to_image(
+            radar_pc,
+            np.array(img_info["camera_intrinsic"]),
+            img_shape=(img_info["width"], img_info["height"]),
+        )
+        pc_3d = radar_pc[:, mask]
+
+        # sort points by distance
+        index = np.argsort(pc_2d[2, :])
+        if self.config.DATASET.PC_ROI_METHOD == "points":
+            index = index[::-1]
+        pc_2d = pc_2d[:, index]
+        pc_3d = pc_3d[:, index]
+
+        # flip points if image is flipped
+        if isFlipped:
+            pc_2d[0, :] = img.shape[1] - 1 - pc_2d[0, :]
+            pc_3d[0, :] *= -1  # flipping the x dimension
+            pc_3d[8, :] *= -1  # flipping x velocity (x is right, z is front)
+
+        return self.processPointCloud(
+            pc_2d, pc_3d, img, transMatInput, transMatOutput, img_info
+        )
+
+    def getDepthMap(self, maxDistance: int) -> np.ndarray:
         """
         This function will return the empty depth map of the point cloud
 
         Args:
             maxDistance(int): the maximum distance of the point cloud
         """
-        depChannelSize = maxDistance * 3 if isOneHot else 3
+        depChannelSize = 3
         depthMap = np.zeros(
             (depChannelSize, *self.config.MODEL.OUTPUT_SIZE), np.float32
         )
         return depthMap
 
-    def drawPcHeat(self, depthMap, box, depth, maxDist, isOneHot, pc_3d, *_):
+    def drawPcHeat(self, depthMap, box, depth, maxDist, pc_3d, *_):
         """
         This function will draw the heat value of the point cloud on depth map
         Add depth, x velocity, and z velocity to depth map
@@ -241,28 +249,18 @@ class nuScenes(GenericDataset):
             box(np.ndarray): the bounding box of the object (y1, y2, x1, x2)
             depth(float): the depth value of the point
             maxDist(int): the maximum distance of the point cloud
-            isOneHot(bool): whether the point cloud is one hot
             pc_3d(np.ndarray): the 3D point cloud data in camera coordinate
 
         Returns:
             depthMap(np.ndarray): the depth map
         """
-        if isOneHot:
-            depthLayer = int(depth)
-            xVelLayer = depthLayer + maxDist
-            zVelLayer = depthLayer + maxDist * 2
-
-            depthMap[depthLayer, box[0] : box[1], box[2] : box[3]] = depth
-            depthMap[xVelLayer, box[0] : box[1], box[2] : box[3]] = pc_3d[8]
-            depthMap[zVelLayer, box[0] : box[1], box[2] : box[3]] = pc_3d[9]
-        else:
-            depthMap[0, box[0] : box[1], box[2] : box[3]] = depth
-            depthMap[-2, box[0] : box[1], box[2] : box[3]] = pc_3d[8]
-            depthMap[-1, box[0] : box[1], box[2] : box[3]] = pc_3d[9]
+        depthMap[0, box[0] : box[1], box[2] : box[3]] = depth
+        depthMap[-2, box[0] : box[1], box[2] : box[3]] = pc_3d[8]
+        depthMap[-1, box[0] : box[1], box[2] : box[3]] = pc_3d[9]
 
         return depthMap
 
-    def drawPcPoints(self, depthMap, points, depths, maxDist, isOneHot, pc_3d, *_):
+    def drawPcPoints(self, depthMap, points, depths, maxDist, pc_3d, *_):
         """
         This function will draw the point cloud on depth map
 
@@ -271,79 +269,17 @@ class nuScenes(GenericDataset):
             points(np.ndarray): the list of points in depth map (x, y)
             depths(np.ndarray): the list of depth values of the points
             maxDist(int): the maximum distance of the point cloud
-            isOneHot(bool): whether the point cloud is one hot
             pc_3d(np.ndarray): the 3D point cloud data in camera coordinate
 
         Returns:
             depthMap(np.ndarray): the depth map
         """
         points = points.astype(np.int32)
-        if isOneHot:
-            depthLayer = depths.astype(np.int32)
-            xVelLayer = depthLayer + maxDist
-            zVelLayer = depthLayer + maxDist * 2
-
-            depthMap[depthLayer, points[1], points[0]] = depths
-            depthMap[xVelLayer, points[1], points[0]] = pc_3d[8]
-            depthMap[zVelLayer, points[1], points[0]] = pc_3d[9]
-        else:
-            depthMap[0, points[1], points[0]] = depths
-            depthMap[-2, points[1], points[0]] = pc_3d[8]
-            depthMap[-1, points[1], points[0]] = pc_3d[9]
+        depthMap[0, points[1], points[0]] = depths
+        depthMap[-2, points[1], points[0]] = pc_3d[8]
+        depthMap[-1, points[1], points[0]] = pc_3d[9]
 
         return depthMap
-
-    def loadLidarPointCloud(self, img_info, isFlipped=False):
-        """
-        Load the Lidar point cloud data
-        In out model, we only use lidar point cloud to be auxiliary data for training depth estimation
-
-        Args:
-            img_info: the image info
-            isFlipped: whether the image is flipped
-
-        Returns:
-            lidar_pc(np.array): the lidar point cloud data on the image plane (3, N) [x, y, d(m)]
-        """
-        ## Load lidar point cloud from files
-        assert {"sensor_id", "sample_token"} <= set(
-            img_info
-        ), "Missing required keys"
-
-        lidar_pc = None
-        sensor_name = self.SENSOR_NAME[img_info["sensor_id"]]
-        sample_token = img_info["sample_token"]
-
-        lidarFile = os.path.join(
-            self.img_dir,
-            "annotations",
-            "lidar_pc",
-            sensor_name,
-            f"{sample_token}.bin",
-        )
-        with open(lidarFile, "rb") as f:
-            lidar_pc = np.array(pickle.load(f))  # (3, N) [x, y, d]
-
-        ## Process the lidar point cloud data
-        # Convert pc coordinate to output image coordinate
-        lidar_pc[:2] /= np.array([[img_info["width"]], [img_info["height"]]])
-        outputHeight, outputWidth = self.config.MODEL.OUTPUT_SIZE
-        lidar_pc[:2] *= np.array([[outputWidth], [outputHeight]])
-
-        # Filter points by distance
-        maxDistance = self.config.DATASET.MAX_PC_DIST
-        mask = lidar_pc[2] <= maxDistance
-        lidar_pc = lidar_pc[:, mask]
-
-        # flip points if image is flipped
-        if isFlipped:
-            lidar_pc[0] = outputWidth - 1 - lidar_pc[0]
-
-        # Limit the number of points
-        fixedLidarPc = np.zeros((3, 4000), dtype=np.float32)
-        fixedLidarPc[:, : min(4000, lidar_pc.shape[1])] = lidar_pc[:, :4000]
-
-        return fixedLidarPc
 
     def initReturn(self, item, target):
         """
@@ -361,34 +297,12 @@ class nuScenes(GenericDataset):
         """
         super(nuScenes, self).initReturn(item, target)
 
-        if self.config.DATASET.RADAR_PC:
-            item["pc_hm"] = np.zeros(
-                (
-                    3,
-                    self.config.MODEL.OUTPUT_SIZE[0],
-                    self.config.MODEL.OUTPUT_SIZE[1],
-                ),
-                np.float32,
-            )
+        item["pc_hm"] = np.zeros_like(item["pc_dep"])
 
-        regression_head_dims = {
-            "nuscenes_att": 8,
-            "velocity": 3,
-        }
-
-        for head in regression_head_dims:
-            if head in self.config.heads:
-                item[head] = np.zeros(
-                    (self.max_objs, regression_head_dims[head]), dtype=np.float32
-                )
-                target[head] = np.zeros(
-                    (self.max_objs, regression_head_dims[head]), dtype=np.float32
-                )
-
-        if "nuscenes_att" in self.config.heads:
-            item["nuscenes_att_mask"] = np.zeros(
-                (self.max_objs, regression_head_dims["nuscenes_att"]), dtype=np.float32
-            )
+        for head in ("nuscenes_att", "velocity"):
+            item[head] = np.zeros((self.max_objs, self.config.heads[head]), np.float32)
+            target[head] = np.zeros_like(item[head])
+        item["nuscenes_att_mask"] = np.zeros_like(item["nuscenes_att"])
 
     def convert_coco_format(self, all_bboxes):
         """
@@ -504,7 +418,7 @@ class nuScenes(GenericDataset):
             "meta": {
                 "use_camera": True,
                 "use_lidar": False,
-                "use_radar": self.config.DATASET.RADAR_PC,
+                "use_radar": True,
                 "use_map": False,
                 "use_external": False,
             },
@@ -808,19 +722,18 @@ class Demo(GenericDemo):
             "pose_record_trans": pose_record["translation"],
         }
 
-    def convertNuscFormat(self, results, useRadar):
+    def convertNuscFormat(self, results):
         """
         Convert detection results to nuScenes format.
 
         Args:
             results(dict): {sample_token: [predict_boxes]}.
-            useRadar(bool): whether use radar data.
         """
         ret = {
             "meta": {
                 "use_camera": True,
                 "use_lidar": False,
-                "use_radar": useRadar,
+                "use_radar": True,
                 "use_map": False,
                 "use_external": False,
             },
@@ -913,8 +826,7 @@ class Demo(GenericDemo):
         allPredictBoxes = {}
 
         # ====================== Load data ======================
-        modelInputs = {k: [] for k in ["frames", "img_infos", "sampleDataTokens"]}
-        modelInputs["radarPcs"] = [] if config.DATASET.RADAR_PC else None
+        modelInputs = {k: [] for k in ["frames", "img_infos", "radarPcs"]}
         sensors = ["CAM_FRONT"] if self.single else nuScenes.RADARS_FOR_CAMERA.keys()
         for camera in sensors:
             sampleDataToken = sample["data"][camera]
@@ -936,20 +848,15 @@ class Demo(GenericDemo):
             modelInputs["frames"].append(
                 cv2.imread(os.path.join(self.nusc.dataroot, sampleData["filename"]))
             )
-            modelInputs["sampleDataTokens"].append(sampleDataToken)
 
             # Load radar data
-            if config.DATASET.RADAR_PC:
-                all_radar_pcs = RadarPointCloud(np.zeros((18, 0)))
-                for radar_channel in nuScenes.RADARS_FOR_CAMERA[camera]:
-                    radar_pcs, _ = RadarPointCloud.from_file_multisweep(
-                        self.nusc, sample, radar_channel, camera, 6
-                    )
-                    all_radar_pcs.points = np.hstack(
-                        (all_radar_pcs.points, radar_pcs.points)
-                    )
-                radar_pc = all_radar_pcs.points
-                modelInputs["radarPcs"].append(radar_pc)
+            sweeps = []
+            for radar_channel in nuScenes.RADARS_FOR_CAMERA[camera]:
+                radar_pcs, _ = RadarPointCloud.from_file_multisweep(
+                    self.nusc, sample, radar_channel, camera, 6
+                )
+                sweeps.append(radar_pcs.points)
+            modelInputs["radarPcs"].append(np.hstack(sweeps))
 
         # ====================== Run model ======================
         ret, inferenceTime = self.detector.run(
@@ -1009,9 +916,7 @@ class Demo(GenericDemo):
                 allPredictBoxes[sampleDataToken] = ret["predictBoxes"][i]
 
                 # Visualize BEV by offical nuScenes lib
-                nuscResult = self.convertNuscFormat(
-                    {sample["token"]: allPredictBoxes}, config.DATASET.RADAR_PC
-                )
+                nuscResult = self.convertNuscFormat({sample["token"]: allPredictBoxes})
                 nuscPredBoxes = EvalBoxes.deserialize(
                     nuscResult["results"], DetectionBox
                 )

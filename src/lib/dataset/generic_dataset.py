@@ -42,7 +42,6 @@ class GenericDataset(torch.utils.data.Dataset):
     num_categories = None
     class_ids = None
     max_objs = None
-    focalLength = 1200
     flip_idx = [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12], [13, 14], [15, 16]]
     edges = [
         [0, 1],
@@ -73,13 +72,12 @@ class GenericDataset(torch.utils.data.Dataset):
 
     def __init__(self, config=None, split=None, ann_path=None, img_dir=None):
         super(GenericDataset, self).__init__()
-        if config is not None and split is not None:
+        if config is not None:
             self.split = split
             self.config = config
             self.enable_meta = (
                 (config.TEST.OFFICIAL_EVAL and split in ["val", "mini_val", "test"])
                 or config.EVAL
-                or config.weights.bbox3d > 0
             )
             self.temporal = False
 
@@ -145,16 +143,7 @@ class GenericDataset(torch.utils.data.Dataset):
             scale = max(img_info["height"], img_info["width"]) * 1.0
         else:
             scale = np.array([img_info["width"], img_info["height"]], dtype=np.float32)
-        if "calib" in img_info:
-            calib = np.array(img_info["calib"], dtype=np.float32)
-        else:
-            calib = np.array(
-                [
-                    [self.focalLength, 0, img_info["width"] / 2, 0],
-                    [0, self.focalLength, img_info["height"] / 2, 0],
-                    [0, 0, 1, 0],
-                ]
-            )
+        calib = np.array(img_info["calib"], dtype=np.float32)
 
         # ====== data augmentation for training set (image) ====== #
         scaleFactor, rotateFactor, isFliped = 1, 0, False
@@ -191,17 +180,12 @@ class GenericDataset(torch.utils.data.Dataset):
         }
 
         # ====== Load Radar Point Cloud ====== #
-        if self.config.DATASET.RADAR_PC:
-            pc_2d, pc_N, pc_dep, pc_3d = self.loadRadarPointCloud(
-                img, img_info, transMatInput, transMatOutput, isFliped
-            )
-            item.update(
-                {"pc_2d": pc_2d, "pc_3d": pc_3d, "pc_N": pc_N, "pc_dep": pc_dep}
-            )
-
-        if self.config.LOSS_WEIGHTS.LIDAR_DEPTH > 0:
-            pc_lidar = self.loadLidarPointCloud(img_info, isFliped)
-            item["pc_lidar"] = pc_lidar
+        pc_2d, pc_N, pc_dep, pc_3d = self.loadRadarPointCloud(
+            img, img_info, transMatInput, transMatOutput, isFliped
+        )
+        item.update(
+            {"pc_2d": pc_2d, "pc_3d": pc_3d, "pc_N": pc_N, "pc_dep": pc_dep}
+        )
 
         # ====== Initialize the return variables ====== #
         target = {}
@@ -226,16 +210,6 @@ class GenericDataset(torch.utils.data.Dataset):
                 scaleFactor,
             )
 
-        if self.config.DATASET.RADAR_PC and not self.config.MODEL.FRUSTUM:
-            item["pc_hm"] = item["pc_dep"].copy()
-            # normalize depth
-            maxDist = self.config.DATASET.MAX_PC_DIST
-            if self.config.DATASET.ONE_HOT_PC:
-                item["pc_hm"][: int(maxDist)] /= maxDist
-                item["pc_hm"][: int(maxDist)] = 1 - item["pc_hm"][: int(maxDist)]
-            else:
-                item["pc_hm"][0] /= maxDist
-                item["pc_hm"][0] = 1 - item["pc_hm"][0]
         item["target"] = target
 
         # ====== Get previous frame data ====== #
@@ -268,25 +242,6 @@ class GenericDataset(torch.utils.data.Dataset):
             item["meta"] = meta
 
         return item
-
-    def getDefaultCalib(self, width, height):
-        """
-        Get the default camera matrix.
-
-        Args:
-            width (int): image width
-            height (int): image height
-
-        Returns:
-            np.array: default camera matrix
-        """
-        return np.array(
-            [
-                [self.focalLength, 0, width / 2, 0],
-                [0, self.focalLength, height / 2, 0],
-                [0, 0, 1, 0],
-            ]
-        )
 
     def loadImageAnnotation(self, img_id, img_dir):
         """
@@ -388,21 +343,17 @@ class GenericDataset(torch.utils.data.Dataset):
             bbox = anns[k]["bbox"]
             anns[k]["bbox"] = [width - bbox[0] - 1 - bbox[2], bbox[1], bbox[2], bbox[3]]
 
-            if "rotation" in self.config.heads and "alpha" in anns[k]:
+            if "alpha" in anns[k]:
                 anns[k]["alpha"] = (
                     np.pi - anns[k]["alpha"]
                     if anns[k]["alpha"] > 0
                     else -np.pi - anns[k]["alpha"]
                 )
 
-            if "amodal_offset" in self.config.heads and "amodal_center" in anns[k]:
+            if "amodal_center" in anns[k]:
                 anns[k]["amodal_center"][0] = width - anns[k]["amodal_center"][0] - 1
 
-            if (
-                self.config.DATASET.RADAR_PC
-                and "velocity" in anns[k]
-                and vel_trans_mat is not None
-            ):
+            if "velocity" in anns[k] and vel_trans_mat is not None:
                 anns[k]["velocity"][0] *= -1
 
                 vel = anns[k]["velocity"]
@@ -472,25 +423,11 @@ class GenericDataset(torch.utils.data.Dataset):
         target["heatCenters"] = np.zeros((self.max_objs, 2), dtype=np.float32)
         target["bboxes3d"] = np.zeros((self.max_objs, 8, 3), dtype=np.float32)
 
-        regression_head_dims = {
-            "reg": 2,
-            "dimension": 3,
-            "amodal_offset": 2,
-        }
-
-        for head in regression_head_dims:
-            if head in self.config.heads:
-                item[head] = np.zeros(
-                    (self.max_objs, regression_head_dims[head]), dtype=np.float32
-                )
-
-        if {f"depth{i if i else ''}" for i in range(5)} & set(self.config.heads):
-            item["depth"] = np.zeros((self.max_objs, 1), dtype=np.float32)
-
-        if {f"rotation{i if i else ''}" for i in range(5)} & set(self.config.heads):
-            item["rotbin"] = np.zeros((self.max_objs, 2), dtype=np.int64)
-            item["rotres"] = np.zeros((self.max_objs, 2), dtype=np.float32)
-            target["rotation"] = np.zeros((self.max_objs, 8), dtype=np.float32)
+        for head in ("reg", "dimension", "amodal_offset", "depth"):
+            item[head] = np.zeros((self.max_objs, self.config.heads[head]), np.float32)
+        item["rotbin"] = np.zeros((self.max_objs, 2), dtype=np.int64)
+        item["rotres"] = np.zeros((self.max_objs, 2), dtype=np.float32)
+        target["rotation"] = np.zeros((self.max_objs, 8), dtype=np.float32)
 
     def transformBbox(self, bbox, transMatOut):
         """
@@ -613,55 +550,29 @@ class GenericDataset(torch.utils.data.Dataset):
         target["centers"][i] = center
         target["heatCenters"][i] = heatCenter
 
-        if "reg" in self.config.heads:
-            item["reg"][i] = center - heatCenter
-
-        if "amodal_offset" in self.config.heads and amodal_center is not None:
+        item["reg"][i] = center - heatCenter
+        item["widthHeight"][i] = (width, height)
+        if amodal_center is not None:
             item["amodal_offset"][i] = amodal_center - heatCenter
-            if self.config.MODEL.NORM_2D:
-                item["amodal_offset"][i] /= np.array([outputWidth, outputHeight])
 
-        if "widthHeight" in item:
-            item["widthHeight"][i] = (
-                (width / outputWidth, height / outputHeight)
-                if self.config.MODEL.NORM_2D
-                else (width, height)
-            )
-
-        if (
-            "nuscenes_att" in self.config.heads
-            and ("attributes" in ann)
-            and ann["attributes"] > 0
-        ):
+        if ann.get("attributes", 0) > 0:
             att = int(ann["attributes"] - 1)
             item["nuscenes_att"][i][att] = 1
             item["nuscenes_att_mask"][i][self.nuscenes_att_range[att]] = 1
 
-        if (
-            "velocity" in self.config.heads
-            and ("velocity_cam" in ann)
-            and min(ann["velocity_cam"]) > -1000
-        ):
+        if "velocity_cam" in ann and min(ann["velocity_cam"]) > -1000:
             item["velocity"][i] = np.array(ann["velocity_cam"], np.float32)[:3]
 
-        if "rotation" in self.config.heads:
-            if "alpha" in ann:
-                alpha = ann["alpha"]
-                if alpha < np.pi / 6.0 or alpha > 5 * np.pi / 6.0:
-                    item["rotbin"][i, 0] = 1
-                    item["rotres"][i, 0] = alpha - (-0.5 * np.pi)
-                if alpha > -np.pi / 6.0 or alpha < -5 * np.pi / 6.0:
-                    item["rotbin"][i, 1] = 1
-                    item["rotres"][i, 1] = alpha - (0.5 * np.pi)
-                target["rotation"][i] = self.processAlpha(ann["alpha"])
-            else:
-                target["rotation"][i] = self.processAlpha(0)
-
-        if "depth" in ann and {"depth", "depth2"} & set(self.config.heads):
-            item["depth"][i] = ann["depth"] * scaleFactor
-
-        if "dimension" in self.config.heads and "dimension" in ann:
-            item["dimension"][i] = ann["dimension"]
+        alpha = ann["alpha"]
+        if alpha < np.pi / 6.0 or alpha > 5 * np.pi / 6.0:
+            item["rotbin"][i, 0] = 1
+            item["rotres"][i, 0] = alpha - (-0.5 * np.pi)
+        if alpha > -np.pi / 6.0 or alpha < -5 * np.pi / 6.0:
+            item["rotbin"][i, 1] = 1
+            item["rotres"][i, 1] = alpha - (0.5 * np.pi)
+        target["rotation"][i] = self.processAlpha(alpha)
+        item["depth"][i] = ann["depth"] * scaleFactor
+        item["dimension"][i] = ann["dimension"]
 
         if {"dimension", "location", "yaw"} <= set(ann):
             target["bboxes3d"][i] = get3dBox(
@@ -670,37 +581,36 @@ class GenericDataset(torch.utils.data.Dataset):
                 np.array(ann["yaw"]).reshape(1, 1),
             )
 
-        if self.config.DATASET.RADAR_PC and self.config.MODEL.FRUSTUM:
-            distanceThreshold = getDistanceThresh(
-                item["calib"].reshape(1, 3, 4),
-                center.reshape(1, 1, 2),
-                np.array(ann["dimension"]).reshape(1, 1, 3),
-                np.array(ann["alpha"]).reshape(1, 1, 1),
-            )[0, 0]
-            roiDepth = ann["depth"]
-            modelCfg = self.config.MODEL
-            if (
-                getattr(modelCfg, "FRUSTUM_ADAPTIVE", False)
-                and getattr(modelCfg, "FRUSTUM_ALIGN_TRAIN", False)
-                and "train" in self.split
-            ):
-                # Mimic inference: noisy depth + (size term + k * b), b ~ simulated Laplace scale
-                gtDepth = float(np.ravel(roiDepth)[0])
-                b = max(modelCfg.FRUSTUM_TRAIN_SIGMA_REL * gtDepth, 1e-3)
-                roiDepth = max(gtDepth + np.random.laplace(0.0, b), 0.0)
-                distanceThreshold = np.clip(
-                    distanceThreshold + modelCfg.FRUSTUM_SIGMA_K * b,
-                    modelCfg.FRUSTUM_THRESH_MIN,
-                    modelCfg.FRUSTUM_THRESH_MAX,
-                )
-            cvtPcDepthToHeatmap(
-                item["pc_hm"],
-                item["pc_dep"],
-                roiDepth,
-                bbox,
-                distanceThreshold,
-                self.config.DATASET.MAX_PC_DIST,
+        distanceThreshold = getDistanceThresh(
+            item["calib"].reshape(1, 3, 4),
+            center.reshape(1, 1, 2),
+            np.array(ann["dimension"]).reshape(1, 1, 3),
+            np.array(ann["alpha"]).reshape(1, 1, 1),
+        )[0, 0]
+        roiDepth = ann["depth"]
+        modelCfg = self.config.MODEL
+        if (
+            modelCfg.FRUSTUM_ADAPTIVE
+            and modelCfg.FRUSTUM_ALIGN_TRAIN
+            and "train" in self.split
+        ):
+            # Mimic inference: noisy depth + (size term + k * b), b ~ simulated Laplace scale
+            gtDepth = float(np.ravel(roiDepth)[0])
+            b = max(modelCfg.FRUSTUM_TRAIN_SIGMA_REL * gtDepth, 1e-3)
+            roiDepth = max(gtDepth + np.random.laplace(0.0, b), 0.0)
+            distanceThreshold = np.clip(
+                distanceThreshold + modelCfg.FRUSTUM_SIGMA_K * b,
+                modelCfg.FRUSTUM_THRESH_MIN,
+                modelCfg.FRUSTUM_THRESH_MAX,
             )
+        cvtPcDepthToHeatmap(
+            item["pc_hm"],
+            item["pc_dep"],
+            roiDepth,
+            bbox,
+            distanceThreshold,
+            self.config.DATASET.MAX_PC_DIST,
+        )
 
     def processAlpha(self, alpha):
         """
@@ -726,10 +636,7 @@ class GenericDataset(torch.utils.data.Dataset):
     def loadRadarPointCloud(self, *_):
         raise NotImplementedError
 
-    def loadLidarPointCloud(self, *_):
-        raise NotImplementedError
-
-    def getDepthMap(self, maxDistance: int, isOneHot: bool) -> np.ndarray:
+    def getDepthMap(self, maxDistance: int) -> np.ndarray:
         """
         Due to the depthmap may be different in different dataset, we need to implement this function in the subclass.
 
@@ -775,9 +682,8 @@ class GenericDataset(torch.utils.data.Dataset):
         transformedPoints, mask = self.transformPointCloud(
             pc_2d, transMatOutput, outputWidth, outputHeight
         )
-        isOneHot = self.config.DATASET.ONE_HOT_PC
         maxDistance = int(self.config.DATASET.MAX_PC_DIST)
-        depthMap = self.getDepthMap(maxDistance, isOneHot)
+        depthMap = self.getDepthMap(maxDistance)
 
         if mask is not None:
             pc_N = sum(mask)
@@ -785,6 +691,10 @@ class GenericDataset(torch.utils.data.Dataset):
             pc_3d = pc_3d[:, mask]
         else:
             pc_N = pc_2d.shape[1]
+
+        # A valid radar sweep can have no returns in the camera's field of view.
+        if pc_N == 0:
+            return transformedPoints, pc_3d, depthMap
 
         # generate point cloud channels
         if self.config.DATASET.PC_ROI_METHOD == "pillars":
@@ -806,7 +716,6 @@ class GenericDataset(torch.utils.data.Dataset):
                 transformedPoints[:2],  # x, y
                 transformedPoints[2],  # depth
                 maxDistance,
-                isOneHot,
                 pc_3d,
             )
             return transformedPoints, pc_3d, depthMap
@@ -838,7 +747,7 @@ class GenericDataset(torch.utils.data.Dataset):
 
             box = np.round(box).astype(np.int32)
             depthMap = self.drawPcHeat(
-                depthMap, box, depth, maxDistance, isOneHot, pc_3d[:, i]
+                depthMap, box, depth, maxDistance, pc_3d[:, i]
             )
 
         return transformedPoints, pc_3d, depthMap
