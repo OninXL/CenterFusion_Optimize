@@ -565,30 +565,15 @@ DLA_NODE = {
     "Conv": (Conv, Conv),
 }
 
-N_PC_CHANNELS = {"nuscenes": 3}
-
 
 class DLASeg(BaseModel):
     def __init__(self, num_layers, in_channels, config):
-        self.isRadarEnabled = config.DATASET.RADAR_PC
-        self.fusionStrategy = config.MODEL.FUSION_STRATEGY
-        maxPcDist = int(config.DATASET.MAX_PC_DIST)
-        oneHotPc = config.DATASET.ONE_HOT_PC * maxPcDist
-        dataset = config.DATASET.DATASET
         config.defrost()
         config.MODEL.PYRAMID_OUT_SIZE = [config.MODEL.OUTPUT_SIZE]
         config.freeze()
 
-        in_channels_head = [64 if num_layers == "34" else 128]
-        nPcChannels = N_PC_CHANNELS[dataset] * max(1, oneHotPc)
-        PC_CHANNELS = {k: 0 for k in ["deep", "middle2", "module", "module2", "deep3"]}
-        PC_CHANNELS = {k: v + nPcChannels for k, v in PC_CHANNELS.items()}
-
-        if self.isRadarEnabled and self.fusionStrategy in PC_CHANNELS:
-            in_channels_head.append(PC_CHANNELS[self.fusionStrategy])
-        self.in_channels_head = [in_channels_head]
-
-        super(DLASeg, self).__init__(config=config)
+        # One feature level (stride 4); radar is fused inside the detect head
+        super().__init__(config, image_channels=64 if num_layers == "34" else 128)
         down_ratio = 4
         self.node_type = DLA_NODE[config.MODEL.DLA.NODE]
         self.first_level = int(np.log2(down_ratio))

@@ -12,45 +12,15 @@ import torch
 from torch import nn, fx
 
 import tune_mode_convbn
-from .fusionModules import ConcateCombiner
-from .detectHeads import (
-    DetectHead,
-    CenterFusionHead,
-)
-
-_head_factory = {
-    # Camera-Radar Fusion Heads
-    "early": DetectHead,
-    "middle": CenterFusionHead,
-    None: DetectHead,
-}
-EARLY_FUSION = ["early"]
+from .detectHeads import CenterFusionHead
 
 
 class BaseModel(nn.Module):
-    def __init__(self, config):
-        """
-        Args:
-            in_channels_head(int or list of int): input channels of the head [[img_channels, pc_channels], anothor_layers...]
-            config: yacs config
-        """
-        super(BaseModel, self).__init__()
+    def __init__(self, config, image_channels):
+        super().__init__()
         self.config = config
-        self.heads = config.heads
-
-        if isinstance(self.in_channels_head, int):
-            self.in_channels_head = [[self.in_channels_head]]
-
-        detectHead = _head_factory[self.fusionStrategy]
-        for i, in_channels in enumerate(self.in_channels_head):
-            self.__setattr__(
-                f"detectHead{'_'+str(i)}",
-                detectHead(in_channels, config),
-            )
-
-        # Define fusion modules
-        if self.isRadarEnabled and self.fusionStrategy in EARLY_FUSION:
-            self.combiner = ConcateCombiner()
+        # Keep the checkpoint prefix used by the CenterFusion weight mapper.
+        self.detectHead_0 = CenterFusionHead(image_channels, config)
 
     def transform(self, m: nn.Module) -> torch.nn.Module:
         """
@@ -64,43 +34,21 @@ class BaseModel(nn.Module):
     def img2feats(self, x):
         raise NotImplementedError
 
-    def forward(self, *args, **kwargs):
-        # Prepare pointcloud features
-        if (
-            not self.training
-            and self.isRadarEnabled
-            and not (self.config.MODEL.FRUSTUM and self.fusionStrategy == "middle")
-        ):
-            pc_hm = kwargs["pc_dep"]
-            maxDistance = self.config.DATASET.MAX_PC_DIST
-            slice_ = int(maxDistance) if self.config.DATASET.ONE_HOT_PC else 1
-            pc_hm[:, :slice_] /= maxDistance
-            pc_hm[:, :slice_] = 1 - pc_hm[:, :slice_]
-            kwargs["pc_hm"] = pc_hm
+    def forward(self, x, pc_dep, calib, *, pc_hm=None):
+        """Fuse RGB images with projected radar [depth, vx, vz] at stride 4.
 
-        return self.forward_(*args, **kwargs)
+        Training requires the GT-associated pc_hm. Inference builds it from
+        the first-stage predictions and the camera calibration.
+        """
+        if pc_dep is None or calib is None:
+            raise ValueError("CenterFusion requires radar pc_dep and camera calib")
+        batch, _, height, width = x.shape
+        if pc_dep.shape != (batch, 3, height // 4, width // 4):
+            raise ValueError("pc_dep must have shape (batch, 3, image_height/4, image_width/4)")
+        if calib.shape != (batch, 3, 4):
+            raise ValueError("calib must have shape (batch, 3, 4)")
+        if self.training and (pc_hm is None or pc_hm.shape != pc_dep.shape):
+            raise ValueError("Training requires pc_hm with the same shape as pc_dep")
 
-    def forward_(self, x, pc_hm=None, pc_dep=None, calib=None):
-        x = self.forwardBackbone(x, pc_hm, pc_dep, calib)
-        y = self.forwardHead(x, pc_hm, pc_dep, calib)
-
-        return y
-
-    def forwardBackbone(self, x, pc_hm, pc_dep, calib):
-        ## Early fusion strategy
-        if self.isRadarEnabled and self.fusionStrategy in EARLY_FUSION:
-            x, _ = self.combiner(x, pc_hm)
-
-        ## Backbone forward
-        x = self.img2feats(x)
-        if isinstance(x, torch.Tensor):
-            return [x]
-        return x
-
-    def forwardHead(self, x, pc_hm, pc_dep, calib):
-        y = []
-        for i in range(len(x)):
-            y.append(
-                self.__getattr__(f"detectHead{'_'+str(i)}")(x[i], pc_hm, pc_dep, calib)
-            )
-        return y
+        features = self.img2feats(x)
+        return [self.detectHead_0(features, pc_dep, calib, pc_hm=pc_hm)]

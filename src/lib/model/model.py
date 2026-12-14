@@ -12,7 +12,6 @@ from .networks.dla import DLASeg
 _network_factory = {
     "dla": DLASeg,
 }
-EARLY_FUSION = ["early"]
 
 
 def getModel(config):
@@ -32,12 +31,7 @@ def getModel(config):
     else:
         num_layers = 0
 
-    in_channels = 3
-    if config.DATASET.RADAR_PC and config.MODEL.FUSION_STRATEGY in EARLY_FUSION:
-        nPcChannels = 3 * max(
-            1, config.DATASET.ONE_HOT_PC * int(config.DATASET.MAX_PC_DIST)
-        )
-        in_channels = 3 + nPcChannels
+    in_channels = 3  # RGB only: radar is fused inside the detect head, not at the input
 
     model_class = _network_factory[arch]
     model = model_class(num_layers, in_channels=in_channels, config=config)

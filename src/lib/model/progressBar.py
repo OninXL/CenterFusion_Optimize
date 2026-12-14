@@ -97,7 +97,6 @@ class ProgressBar(TQDMProgressBar):
                 output,
                 outputSize=pl_module.config.MODEL.OUTPUT_SIZE,
                 K=pl_module.config.MODEL.K,
-                norm2d=pl_module.config.MODEL.NORM_2D,
             )
 
             meta = batch["meta"]
@@ -142,12 +141,12 @@ class ProgressBar(TQDMProgressBar):
             WandbLogger.addGroundTruth(
                 pl_module.dataset,
                 batch["meta"]["img_id"].cpu().numpy().astype(np.int32)[-1],
-                batch["pc_hm"][-1][0] if "pc_hm" in batch else None,
+                batch["pc_hm"][-1][0],
                 config=pl_module.config,
             )
             WandbLogger.addPredict(
                 self.validation_step_outputs[img_id],
-                output["pc_hm"][-1][0] if "pc_hm" in output else None,
+                output[0]["pc_hm"][-1][0],
                 batch["calib"][-1].cpu().numpy(),
             )
 
@@ -189,7 +188,6 @@ class ProgressBar(TQDMProgressBar):
             output,
             outputSize=pl_module.config.MODEL.OUTPUT_SIZE,
             K=pl_module.config.MODEL.K,
-            norm2d=pl_module.config.MODEL.NORM_2D,
         )
 
         meta = batch["meta"]

@@ -41,12 +41,19 @@ class ModelWithLoss(L.LightningModule):
                 print(name)
 
     def forward(self, batch, test=False):
-        args = {
-            "pc_hm": batch.get("pc_hm", None),
-            "pc_dep": batch.get("pc_dep", None),
-            "calib": batch["calib"].squeeze(0),
-        }
-        outputs = self.model(batch["image"], **args)
+        """
+        Run the network and (unless test=True) the loss.
+
+        Returns:
+            test=True : outputs (list of dict, one per output layer)
+            otherwise : outputs, total loss, loss_stats (dict of per-head losses)
+        """
+        outputs = self.model(
+            batch["image"],
+            pc_dep=batch["pc_dep"],
+            calib=batch["calib"],
+            pc_hm=batch["pc_hm"] if self.training else None,
+        )
 
         if test:
             return outputs
@@ -219,27 +226,16 @@ class ModelWithLoss(L.LightningModule):
             "reg",
             "depth",
             "depth2",
-            "lidar_depth",
-            "radar_depth",
             "dimension",
             "rotation",
             "rotation2",
             "amodal_offset",
             "nuscenes_att",
             "velocity",
-            "bbox2d",
-            "bbox3d",
         ]
         loss_states = ["total"]
         for k in loss_order:
-            if (
-                k in config.weights
-                and config.weights[k] > 0
-                and (
-                    k in config.heads
-                    or k in ["lidar_depth", "radar_depth", "bbox2d", "bbox3d"]
-                )
-            ) or (k == "depth2" and "depthOffset" in config.heads):
+            if k in config.weights and config.weights[k] > 0 and k in config.heads:
                 loss_states.append(k)
         loss = GenericLoss(config, self.dataset.num_categories)
         return loss_states, loss

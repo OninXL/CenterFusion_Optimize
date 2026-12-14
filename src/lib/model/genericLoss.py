@@ -1,5 +1,4 @@
 import torch
-import numpy as np
 
 from model.losses import (
     FastFocalLoss,
@@ -8,11 +7,7 @@ from model.losses import (
     WeightedBCELoss,
     UncertaintyDepthLoss,
     DecoupledLoss,
-    Bbox2DLoss,
-    Bbox3DLoss,
 )
-from model.utils import sigmoidDepth
-from utils.image import getAffineTransform
 
 
 class GenericLoss(torch.nn.Module):
@@ -20,21 +15,14 @@ class GenericLoss(torch.nn.Module):
         super(GenericLoss, self).__init__()
         self.focalLoss = FastFocalLoss()
         self.L1Loss = RegWeightedL1Loss()
-        if {f"rotation{i if i else ''}" for i in range(5)} & set(config.heads):
-            self.binRotLoss = BinRotLoss()
-        if "nuscenes_att" in config.heads:
-            self.bceLoss = WeightedBCELoss()
+        self.binRotLoss = BinRotLoss()
+        self.bceLoss = WeightedBCELoss()
         self.config = config
         self.num_classes = num_classes
-        self.normalize2d = config.MODEL.NORM_2D
 
         # Losses from ClusterFusion
         if config.TRAIN.UNCERTAINTY_LOSS:
             self.uncertainty = UncertaintyDepthLoss()
-        if config.weights["bbox2d"] > 0:
-            self.bbox2dLoss = Bbox2DLoss()
-        if config.weights["bbox3d"] > 0:
-            self.bbox3dLoss = Bbox3DLoss()
         if config.DATASET.DECOUPLE_REP:
             self.decoupledLoss = DecoupledLoss()
 
@@ -58,23 +46,27 @@ class GenericLoss(torch.nn.Module):
         return data.where(layerMask, torch.zeros_like(data))
 
     def forward(self, outputs, batch):
+        """
+        Compute the weighted sum of all head losses.
+
+        Args:
+            outputs (list of dict): one dict per output layer (currently only 1),
+                each holding the head outputs, see CenterFusionHead.forward
+            batch (dict): targets from the dataset (heatmap{i}, mask, depth, ...)
+
+        Return:
+            total (Tensor): sum(loss_i * config.weights[i]) / len(outputs)
+            losses (dict): per-head loss values for logging. NOTE: in training with an
+                uncertainty head, losses["depth"] logs the plain L1, while `total`
+                uses the uncertainty-attenuated loss (see UncertaintyDepthLoss).
+
+        Weights come from config.weights, built in config/utils.py
+        (updateConfigHeadsWeights). Several heads share one yaml weight there.
+        """
         # Initialize losses
         zero = torch.tensor(0.0).to(outputs[0]["heatmap"].device)
         losses = {head: zero.clone() for head in self.config.heads}
         losses["total"] = zero.clone()
-        for loss in ["lidar_depth", "radar_depth", "bbox2d", "bbox3d"]:
-            if self.config.weights[loss] > 0:
-                losses[loss] = zero.clone()
-
-        # define transform matrix (for 3D bbox loss only)
-        if self.config.weights["bbox3d"] > 0:
-            transMat = getAffineTransform(
-                batch["meta"]["center"][0].tolist(),
-                batch["meta"]["scale"][0].tolist(),
-                0,
-                self.config.MODEL.OUTPUT_SIZE[::-1],
-                inverse=True,
-            ).astype(np.float32)
 
         # Calculate losses by each layer
         self.build_targets(batch, len(outputs))
@@ -109,12 +101,6 @@ class GenericLoss(torch.nn.Module):
 
             # ==================== Depth Loss ====================
             for depthHead in ["depth", "depth2"]:
-                if depthHead not in output:
-                    continue
-
-                if depthHead not in losses:
-                    losses[depthHead] = zero.clone()
-
                 depthLossArgs = {
                     "output": output[depthHead],
                     "mask": self.gatherLayerdata(
@@ -125,74 +111,18 @@ class GenericLoss(torch.nn.Module):
                     "target": self.gatherLayerdata(batch["depth"], layerMask),
                 }
 
-                if self.training and {depthHead, "uncertainty"} <= set(output.keys()):
+                if self.training and self.config.TRAIN.UNCERTAINTY_LOSS:
                     uncertainty = torch.clamp(output["uncertainty"], min=-10, max=10)
                     depthLoss, uncertaintyLoss = self.uncertainty(
                         **depthLossArgs, uncertainty=uncertainty
                     )
                     losses["total"] += uncertaintyLoss * self.config.weights["depth"]
 
-                elif depthHead in output:
+                else:
                     depthLoss = self.L1Loss(**depthLossArgs)
                     losses["total"] += depthLoss * self.config.weights["depth"]
 
                 losses[depthHead] += depthLoss
-
-            # ==================== Depth Loss (Map) ====================
-            # Get the maximum depth head
-            maxDepthHead = None
-            for i in range(5, 0, -1):
-                idx = "" if i == 1 else str(i)
-                if f"depth{idx}" in output:
-                    maxDepthHead = f"depth{idx}"
-                    break
-            assert maxDepthHead, "No depth head found in output"
-
-            # Get depthmap output, useless if lidar/radar depth loss/decode loss is not enabled
-            if "depthMap" in output:
-                depthMap = sigmoidDepth(output["depthMap"])
-            else:
-                depthMap = output[maxDepthHead]
-
-            # Calculate lidar depth loss
-            if self.config.LOSS_WEIGHTS.LIDAR_DEPTH > 0:
-                lidar_pc = batch["pc_lidar"].permute(0, 2, 1).contiguous()
-                # (B, 3, N) -> (B, N, 3)
-                lidarPcLayerMask = lidar_pc > 0
-                lidarPcCenterLayerInt = (lidar_pc[..., :2] * scaleFactor).long()
-                lidarPcLayerBatchIndices = (
-                    lidarPcCenterLayerInt[..., 1] * layerOutputSize[1]
-                    + lidarPcCenterLayerInt[..., 0]
-                )
-
-                lidarDepthLoss = self.L1Loss(
-                    depthMap,
-                    lidarPcLayerMask,
-                    lidarPcLayerBatchIndices,
-                    lidar_pc[..., 2:],  # lidar depth
-                )
-                losses["lidar_depth"] += lidarDepthLoss
-                losses["total"] += lidarDepthLoss * self.config.weights["lidar_depth"]
-
-            # Calculate radar depth loss
-            if self.config.LOSS_WEIGHTS.RADAR_DEPTH > 0:
-                radar_pc = batch["pc_2d"].permute(0, 2, 1).contiguous()
-                # (B, 3, N) -> (B, N, 3)
-                radarPcLayerMask = radar_pc > 0
-                radarPcCenterLayerInt = (radar_pc[..., :2] * scaleFactor).long()
-                radarPcLayerBatchIndices = (
-                    radarPcCenterLayerInt[..., 1] * layerOutputSize[1]
-                    + radarPcCenterLayerInt[..., 0]
-                )
-
-                radarDepthLoss = self.L1Loss(
-                    depthMap,
-                    radarPcLayerMask,
-                    radarPcLayerBatchIndices,
-                    radar_pc[..., 2:],  # radar depth
-                )
-                losses["radar_depth"] += radarDepthLoss
-                losses["total"] += radarDepthLoss * self.config.weights["radar_depth"]
 
             # ==================== Regression Loss ====================
             regression_heads = [
@@ -237,9 +167,6 @@ class GenericLoss(torch.nn.Module):
                     losses["total"] += regressionLoss * self.config.weights[head]
 
             for rotHead in ["rotation", "rotation2"]:
-                if rotHead not in output:
-                    continue
-
                 rotationLoss = self.binRotLoss(
                     output[rotHead],
                     self.gatherLayerdata(batch["mask"], layerMask),
@@ -259,44 +186,6 @@ class GenericLoss(torch.nn.Module):
                 )
                 losses["nuscenes_att"] += attLoss
                 losses["total"] += attLoss * self.config.weights["nuscenes_att"]
-
-            # ============= Decode loss =============
-            # 2D Bounding box loss
-            if "bbox2d" in losses and {"reg", "widthHeight"} <= set(output.keys()):
-                widthHeight = output["widthHeight"]
-                if self.normalize2d:
-                    widthHeight = widthHeight.sigmoid()
-                    widthHeight = widthHeight * outputSize[[1, 0]].view(1, 2, 1, 1)
-                bbox2dLoss = self.bbox2dLoss(
-                    output["reg"],
-                    widthHeight,
-                    centerLayerInt,
-                    self.gatherLayerdata(batch["target"]["bboxes"], layerMask),
-                    layerBatchIndices,
-                    layerMask,
-                )
-                losses["bbox2d"] += bbox2dLoss
-                losses["total"] += bbox2dLoss * self.config.weights["bbox2d"]
-
-            # 3D Bounding box loss
-            if "bbox3d" in losses and {
-                "rotation",
-                maxDepthHead,
-                "dimension",
-                "amodal_offset",
-            } <= set(output):
-                bbox3dLoss = self.bbox3dLoss(
-                    output,
-                    centerLayerInt,
-                    transMat,
-                    batch["calib"],
-                    self.gatherLayerdata(batch["target"]["bboxes3d"], layerMask),
-                    layerBatchIndices,
-                    layerMask,
-                    maxDepthHead,
-                )
-                losses["bbox3d"] += bbox3dLoss
-                losses["total"] += bbox3dLoss * self.config.weights["bbox3d"]
 
         losses["total"] /= len(outputs)
         return losses["total"], losses
