@@ -59,28 +59,24 @@ def main():
     log = {}
     if config.MODEL.LOAD_DIR != "":
         log, model, start_epoch = loadModel(model, config)
+        if not config.TRAIN.RESUME:
+            # Start a fresh experiment without the pretrained run's loss history.
+            log = {}
     log.update({"memory": []})
     val_dataset = dataset(config, config.DATASET.VAL_SPLIT)
     trainer = Trainer(config, model, logger, log, output_dir, val_dataset, start_epoch)
 
     # Calculate number of parameters
     total_params = {"frozen": 0, "trainable": 0}
-    name_params = {"head": 0, "backbone": 0, "neck": 0, "combiner": 0}
+    name_params = {"head": 0, "backbone": 0, "neck": 0}
     for name, param in model.named_parameters():
-        name = name.lower()
-        # Count number of parameters in each part of the model
-        # if "head" in name or "combiner" in name:
-        if any([part in name for part in ["head", "combiner", "base"]]):
-            if "head" in name:
-                name_params["head"] += param.numel()
-            if "combiner" in name:
-                name_params["combiner"] += param.numel()
-            if "base" in name:
-                name_params["backbone"] += param.numel()
+        if name.startswith("detectHead_"):
+            name_params["head"] += param.numel()
+        elif name.startswith("base."):
+            name_params["backbone"] += param.numel()
         else:
             name_params["neck"] += param.numel()
 
-        # Count number of trainable and frozen parameters
         if param.requires_grad:
             total_params["trainable"] += param.numel()
         else:
@@ -91,7 +87,6 @@ def main():
     logger.info(f"{' '*4}{'Backbone:':<10}{name_params['backbone'] * 1e-6:>5.2f}M")
     logger.info(f"{' '*4}{'Neck:':<10}{name_params['neck'] * 1e-6:>5.2f}M")
     logger.info(f"{' '*4}{'Head:':<10}{name_params['head'] * 1e-6:>5.2f}M")
-    logger.info(f"{' '*4}{'Combiner:':<10}{name_params['combiner'] * 1e-6:>5.2f}M")
     logger.info(f"{' '*4}{'Total:':<10}{sum(total_params.values()) * 1e-6:>5.2f}M")
     logger.info(f"{' '*4}{'Trainable:':<10}{total_params['trainable'] * 1e-6:>5.2f}M")
 

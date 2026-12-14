@@ -124,8 +124,7 @@ class WandbLogger(LightningWandbLogger):
 
         # Render ground truth
         WandbLogger.conf_thresh = config.CONF_THRESH
-        if pc_hm is not None:
-            WandbLogger.drawPcHeatmap(pc_hm.cpu().numpy(), isTarget=True)
+        WandbLogger.drawPcHeatmap(pc_hm.cpu().numpy(), isTarget=True)
         WandbLogger.drawBox3D(
             {
                 "predictBoxes": anns,
@@ -158,8 +157,7 @@ class WandbLogger(LightningWandbLogger):
         if WandbLogger.sampleToken is not None:
             WandbLogger.renderNuscBev(predictBoxes)
 
-        if pc_hm is not None:
-            WandbLogger.drawPcHeatmap(pc_hm.cpu().numpy(), isTarget=False)
+        WandbLogger.drawPcHeatmap(pc_hm.cpu().numpy(), isTarget=False)
 
         WandbLogger.drawBox3D(
             {

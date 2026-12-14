@@ -4,16 +4,13 @@ from __future__ import print_function
 
 import cv2
 import numpy as np
-import time
 import torch
-from torch.nn.functional import interpolate
 
 from utils.postProcess import postProcess
 from utils.image import getAffineTransform, affineTransform
 from model import getModel, loadModel, fusionDecode
 from dataset import getDataset
 from utils.logger import WandbLogger
-from utils.pointcloud import map_pointcloud_to_image
 from utils.utils import return_time
 from utils import ddd
 
@@ -34,7 +31,7 @@ class Detector(object):
 
         self.config = config
         dataset = getDataset(config.DATASET.DATASET)
-        self.dataset = dataset(config, config.DATASET.TRAIN_SPLIT)
+        self.dataset = dataset(config)
         self.mean = np.array(self.dataset.mean, dtype=np.float32).reshape(1, 1, 3)
         self.std = np.array(self.dataset.std, dtype=np.float32).reshape(1, 1, 3)
         self.pause = pause
@@ -42,22 +39,13 @@ class Detector(object):
         self.visualization = show
 
     @return_time
-    def run(self, imgInput, img_info=None, radar_pc=None):
-        # Load data
-        (imageOrigin, img_info, radar_pc, pre_processed), load_time = self.loadData(
+    def run(self, imgInput, img_info, radar_pc):
+        (imageOrigin, img_info, radar_pc), load_time = self.loadData(
             imgInput, img_info, radar_pc
         )
-
-        # Pre-process
-        scale_start_time = time.time()
-        if not pre_processed:
-            # not prefetch testing
-            (images, pc_dep, metas, calibs), pre_process_time = self.pre_process(
-                imageOrigin, img_info, radar_pc
-            )
-        else:
-            # prefetch testing
-            raise NotImplementedError
+        (images, pc_dep, metas, calibs), pre_process_time = self.pre_process(
+            imageOrigin, img_info, radar_pc
+        )
 
         # Network inference
         (outputs, detects, decode_time), forward_time = self.process(
@@ -165,26 +153,25 @@ class Detector(object):
             img_info(dict): image information
             radar_pc(ndarray): radar point cloud
         """
-        pre_processed = False
-
-        if isinstance(imgInput, np.ndarray):
+        if not isinstance(imgInput, list):
             imgInput = [imgInput]
-        elif isinstance(imgInput, str):
-            imgInput = [cv2.imread(imgInput)]
-        elif isinstance(imgInput, dict):
-            raise NotImplementedError
-        elif isinstance(imgInput, list) and isinstance(imgInput[0], np.ndarray):
-            pass
-        elif isinstance(imgInput, list) and isinstance(imgInput[0], str):
-            imgInput = [cv2.imread(img) for img in imgInput]
-        else:
-            assert False, f"unknown type: {type(imgInput)}"
-
         if not isinstance(img_info, list):
             img_info = [img_info]
-            radar_pc = [radar_pc] if radar_pc is not None else None
+        if not isinstance(radar_pc, list):
+            radar_pc = [radar_pc]
 
-        return imgInput, img_info, radar_pc, pre_processed
+        if not imgInput or not (len(imgInput) == len(img_info) == len(radar_pc)):
+            raise ValueError("Each image requires matching camera metadata and radar points")
+        if any(pc is None for pc in radar_pc):
+            raise ValueError("CenterFusion requires radar_pc for every image")
+        for info in img_info:
+            if not info or not {"calib", "camera_intrinsic", "width", "height"} <= info.keys():
+                raise ValueError("img_info requires calib, camera_intrinsic, width and height")
+
+        images = [cv2.imread(img) if isinstance(img, str) else img for img in imgInput]
+        if any(not isinstance(img, np.ndarray) for img in images):
+            raise ValueError("Expected a readable image for every radar frame")
+        return images, img_info, radar_pc
 
     @return_time
     def pre_process(self, imageOrigins, img_infos, radar_pcs):
@@ -234,67 +221,16 @@ class Detector(object):
         images = torch.from_numpy(images)
 
         # Process radar point cloud and meta data
-        pc_deps = None
+        pc_deps = []
         metas = []
         calibs = []
         for i, img_info in enumerate(img_infos):
-            if img_info is not None and "calib" in img_info:
-                calib = np.array(img_info["calib"], dtype=np.float32)
-
-            else:
-                calib = np.array(
-                    [
-                        [self.dataset.focalLength, 0, center[0], 0],
-                        [0, self.dataset.focalLength, center[1], 0],
-                        [0, 0, 1, 0],
-                    ]
-                )
-
+            calib = np.asarray(img_info["calib"], dtype=np.float32)
             calibs.append(calib)
-
-            pc_dep = None
-            if self.config.DATASET.RADAR_PC and radar_pcs is not None:
-                radar_pc = radar_pcs[i]
-                # get distance to points
-                depth = radar_pc[2, :]
-                maxDistance = self.config.DATASET.MAX_PC_DIST
-
-                # filter points by distance
-                if maxDistance > 0:
-                    mask = depth <= maxDistance
-                    radar_pc = radar_pc[:, mask]
-                    depth = depth[mask]
-
-                # add z offset to radar points / raise all Radar points in z direction
-                if self.config.DATASET.PC_Z_OFFSET != 0:
-                    radar_pc[1, :] -= self.config.DATASET.PC_Z_OFFSET
-
-                # map points to the image and filter ones outside
-                pc_2d, mask = map_pointcloud_to_image(
-                    radar_pc,
-                    np.array(img_info["camera_intrinsic"]),
-                    img_shape=(img_info["width"], img_info["height"]),
-                )
-                pc_3d = radar_pc[:, mask]
-
-                # sort points by distance
-                index = np.argsort(pc_2d[2, :])
-                pc_2d = pc_2d[:, index]
-                pc_3d = pc_3d[:, index]
-
-                pc_2d, pc_3d, pc_dep = self.dataset.processPointCloud(
-                    pc_2d,
-                    pc_3d,
-                    imageOrigins[i],
-                    transMatInput,
-                    transMatOutput,
-                    img_info,
-                )
-                pc_dep = torch.from_numpy(pc_dep).unsqueeze(0)
-                if pc_deps is None:
-                    pc_deps = pc_dep
-                else:
-                    pc_deps = torch.cat((pc_deps, pc_dep), dim=0)
+            _, pc_3d, pc_dep = self.dataset.projectRadar(
+                radar_pcs[i], imageOrigins[i], img_info, transMatInput, transMatOutput
+            )
+            pc_deps.append(pc_dep)
 
             meta = {
                 "calib": calib,
@@ -308,14 +244,12 @@ class Detector(object):
                 "inputWidth": inputWidth,
                 "transMatInput": transMatInput,
                 "transMatOutput": transMatOutput,
+                "pc_3d": pc_3d,
             }
-            if self.config.DATASET.RADAR_PC:
-                meta["pc_3d"] = pc_3d  # For visualization
             metas.append(meta)
 
         images = images.to(self.device)
-        if pc_deps is not None:
-            pc_deps = pc_deps.to(self.device)
+        pc_deps = torch.from_numpy(np.stack(pc_deps)).to(self.device)
         calibs = np.stack(calibs, axis=0)
         calibs = torch.from_numpy(calibs).to(self.device)
 
@@ -350,18 +284,7 @@ class Detector(object):
 
         # Get depthmaps
         depthmaps = {}
-        depthmaps["depth"] = [
-            (
-                output["depthMap"]
-                if "depthMap" in output
-                else output["depth2"] if "depth2" in output else output["depth"]
-            )
-            for output in outputs
-        ]
-        depthmaps["depth"] = [
-            interpolate(d, (metas[0]["outputHeight"], metas[0]["outputWidth"]))
-            for d in depthmaps["depth"]
-        ]
+        depthmaps["depth"] = [output["depthMap"] for output in outputs]
 
         for key in ["pc_hm_out", "pc_hm_in", "pc_hm_mid"]:
             if key in outputs[0]:
@@ -375,9 +298,6 @@ class Detector(object):
                         output[attentionOutput] for output in outputs
                     ]
 
-        if self.config.DATASET.ONE_HOT_PC:
-            pc_hm_in = [torch.argmax(pc_hm, dim=1, keepdim=True) for pc_hm in pc_hm_in]
-
         # Process depthmaps
         for k, depthmap in depthmaps.items():
             if depthmap is None:
@@ -389,14 +309,14 @@ class Detector(object):
             depthmap[0, :, 0] = 0
             minDepth = depthmap.min(axis=(1, 2), keepdims=True)
             maxDepth = depthmap.max(axis=(1, 2), keepdims=True)
-            depthmap = (depthmap - minDepth) / (maxDepth - minDepth)
+            depthmap = (depthmap - minDepth) / np.maximum(maxDepth - minDepth, 1e-8)
             depthmaps[k] = (depthmap * 255).astype(np.uint8)
 
         return (detects, depthmaps)
 
     @return_time
     @torch.no_grad()
-    def process(self, images, calibs, pc_dep=None):
+    def process(self, images, calibs, pc_dep):
         """
         Inference and decode the network output
 
@@ -417,7 +337,6 @@ class Detector(object):
                 outputs,
                 outputSize=config.MODEL.OUTPUT_SIZE,
                 K=config.MODEL.K,
-                norm2d=config.MODEL.NORM_2D,
             )
 
         outputs = self.model(images, pc_dep=pc_dep, calib=calibs)
@@ -553,7 +472,7 @@ class Detector(object):
                     )
 
             # Draw bird's eye view
-            radarPoints = metas[batch].pop("pc_3d", np.array([]))
+            radarPoints = metas[batch]["pc_3d"]
             for point in radarPoints.T:
                 pointPixel = point[:3].copy()
                 pointPixel[0] += maxX / (scale * 2)  # Shift x to positive
