@@ -24,17 +24,19 @@ def getModel(config):
     Returns:
         model : torch.nn.Module
     """
-    arch = config.MODEL.ARCH
-    if "_" in arch:
-        num_layers = arch[arch.find("_") + 1 :]
-        arch = arch[: arch.find("_")]
-    else:
-        num_layers = 0
-
     in_channels = 3  # RGB only: radar is fused inside the detect head, not at the input
 
-    model_class = _network_factory[arch]
-    model = model_class(num_layers, in_channels=in_channels, config=config)
+    arch = config.MODEL.ARCH
+    try:
+        model_class = _network_factory[arch]
+    except KeyError as error:
+        available = ", ".join(sorted(_network_factory))
+        raise ValueError(
+            f"Unsupported MODEL.ARCH={arch!r}. Available architectures: {available}"
+        ) from error
+
+    # Each registered architecture owns its backbone depth and feature dimensions
+    model = model_class(in_channels=in_channels, config=config)
     return model
 
 

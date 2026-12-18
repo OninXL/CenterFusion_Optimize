@@ -142,6 +142,15 @@ def sigmoidDepth(x):
 
 
 def dictToCuda(dict_):
+    """
+    Moves all tensors in a dictionary to CUDA
+
+    Args:
+        dict_: dictionary containing tensors
+
+    Returns:
+        dictionary with tensors moved to CUDA
+    """
     for key in dict_:
         if isinstance(dict_[key], dict):
             dict_[key] = dictToCuda(dict_[key])

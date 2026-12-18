@@ -39,7 +39,7 @@ DATASET:
 
 MODEL:
   LOAD_DIR: "models/centerfusion_e230.pt"
-  ARCH: "dla_34"
+  ARCH: "dla"
   FREEZE_BACKBONE: false
   NORM_EVAL: false
   DEFREEZE: 170

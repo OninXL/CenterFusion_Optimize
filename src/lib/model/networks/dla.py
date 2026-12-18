@@ -567,13 +567,12 @@ DLA_NODE = {
 
 
 class DLASeg(BaseModel):
-    def __init__(self, num_layers, in_channels, config):
+    def __init__(self, in_channels, config):
         config.defrost()
         config.MODEL.PYRAMID_OUT_SIZE = [config.MODEL.OUTPUT_SIZE]
         config.freeze()
 
-        # One feature level (stride 4); radar is fused inside the detect head
-        super().__init__(config, image_channels=64 if num_layers == "34" else 128)
+        super().__init__(config)
         down_ratio = 4
         self.node_type = DLA_NODE[config.MODEL.DLA.NODE]
         self.first_level = int(np.log2(down_ratio))
@@ -598,6 +597,8 @@ class DLASeg(BaseModel):
             [2**i for i in range(self.last_level - self.first_level)],
             node_type=self.node_type,
         )
+        # Build the head from the neck's actual feature width, now it's 64
+        self.build_detection_head(out_channel)
 
         # freeze backbone network
         if config.MODEL.FREEZE_BACKBONE:

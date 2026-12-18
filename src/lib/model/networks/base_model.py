@@ -16,11 +16,13 @@ from .detectHeads import CenterFusionHead
 
 
 class BaseModel(nn.Module):
-    def __init__(self, config, image_channels):
+    def __init__(self, config):
         super().__init__()
         self.config = config
+
+    def build_detection_head(self, image_channels):
         # Keep the checkpoint prefix used by the CenterFusion weight mapper.
-        self.detectHead_0 = CenterFusionHead(image_channels, config)
+        self.detectHead_0 = CenterFusionHead(image_channels, self.config)
 
     def transform(self, m: nn.Module) -> torch.nn.Module:
         """

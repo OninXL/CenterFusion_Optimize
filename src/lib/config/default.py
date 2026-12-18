@@ -40,7 +40,7 @@ _Cfg.DATASET.HEATMAP_REP = "2d"            # ["2d", "3d"]
 
 _Cfg.MODEL = CN()
 _Cfg.MODEL.LOAD_DIR = ''
-_Cfg.MODEL.ARCH = "dla_34"              # model architecture
+_Cfg.MODEL.ARCH = "dla"                 # DLA-34 backbone
 _Cfg.MODEL.FREEZE_BACKBONE = False      # freeze the backbone network and only train heads
 _Cfg.MODEL.NORM_EVAL = False            # freeze the backbone batchnorm during training
 _Cfg.MODEL.DEFREEZE = -1                # number of epochs to defreeze backbone (-1 disable)
