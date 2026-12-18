@@ -161,6 +161,39 @@ The pre-trained CenterFusion model and the baseline CenterNet model can be downl
 
 ## Training
 
+### AdaptiveROI fine-tuning on one GPU
+
+Run the following command from the repository root with the converted nuScenes
+`train` and `val` splits and `models/centerfusion_e230.pt` available locally.
+
+```bash
+WANDB_MODE=disabled python src/main.py --cfg configs/Centerfusion_Middle_AdaptiveROI_1epoch.yaml
+```
+
+This configuration initializes a new optimizer and trains the heads for one epoch.
+The backbone, neck and their BatchNorm statistics stay frozen. The pretrained
+heads use 5e-6 and the new uncertainty head uses 5e-5. The latest intermediate
+Lightning checkpoint is retained every 1,000 updates. For evaluation, pass the
+final `model_last.pt` using `MODEL.LOAD_DIR`. The intermediate `.ckpt` has a
+different format. The run computes validation losses and leaves official NDS
+and mAP evaluation disabled.
+
+The adaptive half-width is `clip(z_extent / 2 + k * b, min, max)` in meters.
+Training simulates Laplace depth noise with `b = 0.05 * GT depth`. Inference
+uses the first-stage predicted Laplace scale. The first-stage depth loss
+supervises this scale. Fused depth retains L1 supervision and class confidence
+comes from the heatmap. For a fixed-window comparison with the same training
+schedule, override `MODEL.FRUSTUM_ALIGN_TRAIN False MODEL.FRUSTUM_ADAPTIVE False
+TRAIN.UNCERTAINTY_LOSS False TRAIN.UNCERTAINTY_LR_MULT 1.0 NAME FixedROI_1epoch`.
+
+For custom inputs, the network expects the camera projection on the output grid
+(`batch["calib_output"]`). Postprocessing uses the original `batch["calib"]`.
+The dataset and `Detector.run` perform this conversion automatically.
+
+Run the CPU regression tests with `PYTHONPATH=src python -m unittest discover -s tests`.
+
+### Other training configurations
+
 1. Prepare a configuration file for training. You can use the default configuration files in `$CF_ROOT/configs/` or create a new one. All the information about the configuration file can be found in `$CF_ROOT/src/lib/config/default.py`.
 
 2. The `$CF_ROOT/src/main.py` script can be used to train the network:

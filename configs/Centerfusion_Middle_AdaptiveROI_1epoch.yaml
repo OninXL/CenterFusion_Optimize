@@ -1,0 +1,35 @@
+# Fine-tune the heads on the entire nuScenes train split, starting from e230.
+NAME: CenterFusion_AdaptiveROI_1epoch
+GPUS: [0]
+WORKERS: 3
+CUDNN:
+  BENCHMARK: false
+WANDB_RESUME: false
+DATASET:
+  TRAIN_SPLIT: train
+  VAL_SPLIT: val
+MODEL:
+  ARCH: dla
+  LOAD_DIR: models/centerfusion_e230.pt
+  FREEZE_BACKBONE: true
+  DEFREEZE: -1
+  FRUSTUM_ADAPTIVE: true
+  FRUSTUM_ALIGN_TRAIN: true
+  FRUSTUM_SIGMA_K: 2.0
+  FRUSTUM_THRESH_MIN: 1.0
+  FRUSTUM_THRESH_MAX: 10.0
+  FRUSTUM_TRAIN_SIGMA_REL: 0.05
+TRAIN:
+  EPOCHS: 1
+  RESUME: false
+  BATCH_SIZE: 12
+  LR: 5e-6
+  UNCERTAINTY_LR_MULT: 10.0
+  WARM_EPOCHS: 0
+  CHECKPOINT_STEPS: 1000
+  SAVE_INTERVALS: 1
+  VAL_INTERVALS: 1
+  UNCERTAINTY_LOSS: true
+TEST:
+  BATCH_SIZE: 12
+  OFFICIAL_EVAL: false

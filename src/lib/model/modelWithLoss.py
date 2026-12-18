@@ -69,14 +69,24 @@ class ModelWithLoss(L.LightningModule):
             if self.start_epoch >= step:
                 start_lr *= 0.1
 
+        parameters = self.model.parameters()
+        multiplier = self.config.TRAIN.UNCERTAINTY_LR_MULT
+        if self.config.TRAIN.UNCERTAINTY_LOSS and multiplier != 1:
+            scale_params = list(self.model.detectHead_0.uncertainty.parameters())
+            scale_ids = {id(p) for p in scale_params}
+            parameters = [
+                {"params": [p for p in parameters if id(p) not in scale_ids]},
+                {"params": scale_params, "lr": start_lr * multiplier},
+            ]
+
         # Configure optimizer
         if self.config.TRAIN.OPTIMIZER == "adam":
             self.optimizer = torch.optim.AdamW(
-                self.model.parameters(), start_lr, weight_decay=0.0005
+                parameters, start_lr, weight_decay=0.0005
             )
         elif self.config.TRAIN.OPTIMIZER == "sgd":
             self.optimizer = torch.optim.SGD(
-                self.model.parameters(),
+                parameters,
                 start_lr,
                 momentum=0.9,
                 weight_decay=0.0005,
@@ -263,6 +273,13 @@ class ModelWithLoss(L.LightningModule):
     def on_train_epoch_start(self):
         self.resetAvgLossStats("train")
 
+        # Frozen feature extractors must retain pretrained BatchNorm statistics.
+        if self.config.MODEL.FREEZE_BACKBONE and (
+            self.config.MODEL.DEFREEZE == -1 or self.current_epoch <= self.config.MODEL.DEFREEZE
+        ):
+            for module in (self.model.base, self.model.dla_up, self.model.ida_up):
+                module.eval()
+
         if self.config.MODEL.NORM_EVAL:
             for module in self.model.base.modules():
                 if isinstance(module, torch.nn.BatchNorm2d):
@@ -294,6 +311,8 @@ class ModelWithLoss(L.LightningModule):
 
     def training_step(self, batch, batch_idx):
         output, loss, loss_stats = self(batch)
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f"Non-finite loss at batch {batch_idx}")
 
         for k in loss_stats.keys():
             loss_stats[k] = loss_stats[k].mean().item()

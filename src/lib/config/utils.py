@@ -24,16 +24,21 @@ def updateConfig(config, args):
         config.merge_from_file(args.cfg)
     config.merge_from_list(args.opts)
 
-    if config.MODEL.FRUSTUM_ADAPTIVE and not config.TRAIN.UNCERTAINTY_LOSS:
-        warnings.warn(
-            "FRUSTUM_ADAPTIVE requires TRAIN.UNCERTAINTY_LOSS (uncertainty head). Disabling it..."
-        )
-        config.MODEL.FRUSTUM_ADAPTIVE = False
-    if config.MODEL.FRUSTUM_ALIGN_TRAIN and not config.MODEL.FRUSTUM_ADAPTIVE:
-        warnings.warn("FRUSTUM_ALIGN_TRAIN requires FRUSTUM_ADAPTIVE. Disabling it...")
-        config.MODEL.FRUSTUM_ALIGN_TRAIN = False
-    if config.MODEL.FRUSTUM_THRESH_MIN > config.MODEL.FRUSTUM_THRESH_MAX:
-        raise ValueError("MODEL.FRUSTUM_THRESH_MIN must be <= FRUSTUM_THRESH_MAX")
+    model = config.MODEL
+    if model.FRUSTUM_ADAPTIVE and not config.TRAIN.UNCERTAINTY_LOSS:
+        raise ValueError("FRUSTUM_ADAPTIVE requires TRAIN.UNCERTAINTY_LOSS")
+    if model.FRUSTUM_ALIGN_TRAIN and not model.FRUSTUM_ADAPTIVE:
+        raise ValueError("FRUSTUM_ALIGN_TRAIN requires FRUSTUM_ADAPTIVE")
+    if not 0 < model.FRUSTUM_THRESH_MIN <= model.FRUSTUM_THRESH_MAX:
+        raise ValueError("Expected 0 < FRUSTUM_THRESH_MIN <= FRUSTUM_THRESH_MAX")
+    if model.FRUSTUM_SIGMA_K < 0 or model.FRUSTUM_TRAIN_SIGMA_REL < 0:
+        raise ValueError("Frustum scale and margin must be non-negative")
+    if config.DATASET.MAX_PC_DIST <= 0:
+        raise ValueError("MAX_PC_DIST must be positive for radar normalization")
+    if config.TRAIN.UNCERTAINTY_LR_MULT <= 0:
+        raise ValueError("UNCERTAINTY_LR_MULT must be positive")
+    if config.TRAIN.BATCH_SIZE < len(config.GPUS) or config.TEST.BATCH_SIZE < len(config.GPUS):
+        raise ValueError("Train and test batch sizes must be at least the device count")
 
     if config.TRAIN.WARM_EPOCHS:
         if config.TRAIN.LR_SCHEDULER != "StepLR":

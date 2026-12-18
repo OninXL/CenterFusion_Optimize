@@ -4,10 +4,9 @@ from __future__ import print_function
 
 import _init_paths  # add lib to PYTHONPATH
 import argparse
-import numpy as np
+from lightning.pytorch import seed_everything
 import torch
 import torch.backends.cudnn as cudnn
-import random
 
 from utils import createLogger, plotResults
 from config import config, updateConfig, updateDatasetAndModelConfig
@@ -36,6 +35,7 @@ def parse_args():
 
 
 def main():
+    seed_everything(config.RANDOM_SEED, workers=True)
     logger, output_dir = createLogger(config)
 
     # cudnn related setting

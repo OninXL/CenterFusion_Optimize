@@ -4,8 +4,7 @@ from __future__ import print_function
 
 import lightning as L
 from lightning.pytorch.strategies import DDPStrategy
-from lightning.pytorch.callbacks import LearningRateMonitor
-from lightning.pytorch import seed_everything
+from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from thop import profile, clever_format
 import logging
 import torch
@@ -44,29 +43,38 @@ class Trainer(object):
         callbacks.append(ProgressBar(loss_stats=self.model.loss_stats, logger=logger))
         callbacks.append(LearningRateMonitor(logging_interval="epoch"))
 
+        if config.TRAIN.CHECKPOINT_STEPS > 0:
+            callbacks.append(ModelCheckpoint(
+                dirpath=output_dir,
+                filename="progress-{step}",
+                every_n_train_steps=config.TRAIN.CHECKPOINT_STEPS,
+                monitor="step",
+                mode="max",
+                save_top_k=1,
+            ))
+
         # Initialize wandb logger
         wandblogger = initWandb(config, log, output_dir)
         if wandblogger is not None:
             wandblogger.watch(model)
 
         # Define trainer
-        seed_everything(config.RANDOM_SEED)
         self.trainer = L.Trainer(
             deterministic=config.CUDNN.DETERMINISTIC,
             max_epochs=config.TRAIN.EPOCHS + 1,
             check_val_every_n_epoch=config.TRAIN.VAL_INTERVALS,
             precision="16-mixed" if config.MIXED_PRECISION else 32,
-            log_every_n_steps=0,
+            log_every_n_steps=50,
             callbacks=callbacks,
             default_root_dir=output_dir,
             num_sanity_val_steps=0,
             devices=devices,
-            logger=wandblogger,
+            logger=wandblogger if wandblogger is not None else True,
             strategy=DDPStrategy(
                 # find_unused_parameters=True, # Set static graph to True will automatically set this to True
                 gradient_as_bucket_view=True,
-                static_graph=True,  # This may increase the training speed, turn off to save memory
-            ),
+                static_graph=True,
+            ) if len(config.GPUS) > 1 else "auto",
         )
         self.trainer.fit_loop.epoch_progress.current.processed = start_epoch
 
