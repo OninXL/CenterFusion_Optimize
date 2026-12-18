@@ -40,7 +40,7 @@ class BaseModel(nn.Module):
         """Fuse RGB images with projected radar [depth, vx, vz] at stride 4.
 
         Training requires the GT-associated pc_hm. Inference builds it from
-        the first-stage predictions and the camera calibration.
+        the first-stage predictions and calib projected onto the stride-4 grid.
         """
         if pc_dep is None or calib is None:
             raise ValueError("CenterFusion requires radar pc_dep and camera calib")

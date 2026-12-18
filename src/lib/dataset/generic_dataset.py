@@ -28,7 +28,9 @@ from utils.image import (
     drawGaussianHeatRegion,
 )
 from utils.pointcloud import (
-    getDistanceThresh,
+    adaptiveHalfWidth,
+    depthHalfExtent,
+    outputCalibration,
     cvtPcDepthToHeatmap,
 )
 from utils.ddd import get3dBox, project3DPoints, draw3DBox
@@ -155,11 +157,7 @@ class GenericDataset(torch.utils.data.Dataset):
             if np.random.random() < self.config.DATASET.FLIP:
                 isFliped = True
                 img = img[:, ::-1, :]
-                anns = self.flipAnnotations(
-                    anns,
-                    img_info["width"],
-                    getattr(img_info, "velocity_trans_matrix", None),
-                )
+                anns = self.flipAnnotations(anns, img_info["width"])
 
         # ====== Get the affine transformation matrix ====== #
         transMatInput = getAffineTransform(
@@ -177,6 +175,7 @@ class GenericDataset(torch.utils.data.Dataset):
         item = {
             "image": self.transformInput(img, transMatInput),
             "calib": calib,
+            "calib_output": outputCalibration(calib, transMatOutput),
         }
 
         # ====== Load Radar Point Cloud ====== #
@@ -326,7 +325,7 @@ class GenericDataset(torch.utils.data.Dataset):
 
         return center, scaleFactor, rotateFactor
 
-    def flipAnnotations(self, anns, width, vel_trans_mat=None):
+    def flipAnnotations(self, anns, width):
         """
         This function flips the annotations horizontally.
         It does this by flipping the bounding boxes, the rotation angles,
@@ -339,6 +338,8 @@ class GenericDataset(torch.utils.data.Dataset):
         Returns:
             A list of annotations that have been flipped horizontally.
         """
+        # COCO returns shared dicts. Augmentation must not mutate cached labels.
+        anns = [ann.copy() for ann in anns]
         for k in range(len(anns)):
             bbox = anns[k]["bbox"]
             anns[k]["bbox"] = [width - bbox[0] - 1 - bbox[2], bbox[1], bbox[2], bbox[3]]
@@ -351,14 +352,12 @@ class GenericDataset(torch.utils.data.Dataset):
                 )
 
             if "amodal_center" in anns[k]:
-                anns[k]["amodal_center"][0] = width - anns[k]["amodal_center"][0] - 1
+                x, y = anns[k]["amodal_center"]
+                anns[k]["amodal_center"] = [width - x - 1, y]
 
-            if "velocity" in anns[k] and vel_trans_mat is not None:
-                anns[k]["velocity"][0] *= -1
-
-                vel = anns[k]["velocity"]
-                vel = np.array([vel[0], vel[1], vel[2], 0], np.float32)
-                anns[k]["velocity_cam"] = np.dot(np.linalg.inv(vel_trans_mat), vel)
+            if "velocity_cam" in anns[k] and min(anns[k]["velocity_cam"]) > -1000:
+                vx, *rest = anns[k]["velocity_cam"]
+                anns[k]["velocity_cam"] = [-vx, *rest]
 
         return anns
 
@@ -482,7 +481,6 @@ class GenericDataset(torch.utils.data.Dataset):
         center = np.array(
             [(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2], dtype=np.float32
         )
-        center_int = center.astype(np.int32)
 
         outputHeight, outputWidth = self.config.MODEL.OUTPUT_SIZE
         item["classIds"][i] = classId
@@ -544,6 +542,9 @@ class GenericDataset(torch.utils.data.Dataset):
                 (math.ceil(layerBoxHeight), math.ceil(layerBoxWidth))
             )
             radius = max(0, int(radius))
+        # Decode adds offsets to integer peak locations. Subtracting the floating
+        # 2D center from itself would train reg to zero on every example.
+        heatCenter = heatCenter.astype(np.int32)
         drawGaussianHeatRegion(item[f"heatmap{layer}"][classId], heatCenter, radius)
 
         target["bboxes"][i] = bbox
@@ -581,12 +582,8 @@ class GenericDataset(torch.utils.data.Dataset):
                 np.array(ann["yaw"]).reshape(1, 1),
             )
 
-        distanceThreshold = getDistanceThresh(
-            item["calib"].reshape(1, 3, 4),
-            center.reshape(1, 1, 2),
-            np.array(ann["dimension"]).reshape(1, 1, 3),
-            np.array(ann["alpha"]).reshape(1, 1, 1),
-        )[0, 0]
+        # GT yaw is already in camera coordinates. Mirroring preserves the z span.
+        distanceThreshold = depthHalfExtent(np.asarray(ann["dimension"]), ann["yaw"])
         roiDepth = ann["depth"]
         modelCfg = self.config.MODEL
         if (
@@ -598,11 +595,7 @@ class GenericDataset(torch.utils.data.Dataset):
             gtDepth = float(np.ravel(roiDepth)[0])
             b = max(modelCfg.FRUSTUM_TRAIN_SIGMA_REL * gtDepth, 1e-3)
             roiDepth = max(gtDepth + np.random.laplace(0.0, b), 0.0)
-            distanceThreshold = np.clip(
-                distanceThreshold + modelCfg.FRUSTUM_SIGMA_K * b,
-                modelCfg.FRUSTUM_THRESH_MIN,
-                modelCfg.FRUSTUM_THRESH_MAX,
-            )
+            distanceThreshold = adaptiveHalfWidth(distanceThreshold, b, modelCfg)
         cvtPcDepthToHeatmap(
             item["pc_hm"],
             item["pc_dep"],

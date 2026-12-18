@@ -51,7 +51,7 @@ class ModelWithLoss(L.LightningModule):
         outputs = self.model(
             batch["image"],
             pc_dep=batch["pc_dep"],
-            calib=batch["calib"],
+            calib=batch["calib_output"],
             pc_hm=batch["pc_hm"] if self.training else None,
         )
 

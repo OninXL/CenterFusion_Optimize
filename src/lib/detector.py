@@ -13,6 +13,7 @@ from dataset import getDataset
 from utils.logger import WandbLogger
 from utils.utils import return_time
 from utils import ddd
+from utils.pointcloud import outputCalibration
 
 
 class Detector(object):
@@ -47,9 +48,12 @@ class Detector(object):
             imageOrigin, img_info, radar_pc
         )
 
-        # Network inference
+        # Frustum association uses output-grid intrinsics. Postprocessing uses raw pixels.
+        grid_calibs = torch.from_numpy(np.stack([
+            outputCalibration(meta["calib"], meta["transMatOutput"]) for meta in metas
+        ])).to(self.device)
         (outputs, detects, decode_time), forward_time = self.process(
-            images, calibs=calibs, pc_dep=pc_dep
+            images, calibs=grid_calibs, pc_dep=pc_dep
         )
 
         # Post-process

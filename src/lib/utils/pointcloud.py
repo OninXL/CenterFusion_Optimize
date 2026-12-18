@@ -6,6 +6,7 @@ from nuscenes.utils.data_classes import RadarPointCloud
 from nuscenes.utils.geometry_utils import view_points, transform_matrix
 from functools import reduce
 from typing import Tuple, Dict
+import math
 import os.path as osp
 import torch
 import numpy as np
@@ -296,37 +297,35 @@ def get3DCorners(dim, yaw):
     return corners_3d
 
 
+def outputCalibration(calib, transform):
+    """Project the camera matrix onto the same grid as the radar and boxes."""
+    projected = np.array(calib, dtype=np.float32, copy=True)
+    projected[:2] = transform @ projected
+    return projected
+
+
+def depthHalfExtent(dim, yaw):
+    """Half the camera-z span of an oriented box with dimensions [h, w, l]."""
+    lib = torch if isinstance(yaw, torch.Tensor) else np
+    return 0.5 * (
+        abs(dim[..., 2] * lib.sin(yaw)) + abs(dim[..., 1] * lib.cos(yaw))
+    )
+
+
 def getDistanceThresh(calib, center, dim, alpha):
-    """
-    Get the distance threshold for the object.
+    """Use box centers and camera intrinsics expressed on the same output grid."""
+    yaw = cvtAlphaToYaw(
+        alpha.reshape(center.shape[:-1]), center[..., 0], calib[:, None, 0, 2],
+        calib[:, None, 0, 0],
+    )
+    return depthHalfExtent(dim, yaw)
 
-    Args:
-        calib: The calibration matrix. (B, 3, 4)
-        center: The center of the object. (B, K, 2)
-        dim: The dimensions of the object. (B, K, 3)
-        alpha(float): The rotation angle of the object. (B, K, 1)
 
-    Returns:
-        The distance threshold for the object. (B, K)
-    """
-    batch_size, K, _ = center.shape
-    # calib (B, 3, 4) -> (B, K, 3, 4)
-    if isinstance(calib, torch.Tensor):
-        calib = calib.view(-1, 1, 3, 4).expand(batch_size, K, 3, 4)
-        lib_min = lambda x, dim: x.min(dim=dim).values
-        lib_max = lambda x, dim: x.max(dim=dim).values
-    else:
-        calib = np.broadcast_to(calib, (batch_size, K, 3, 4))
-        lib_min = lambda x, dim: x.min(axis=dim)
-        lib_max = lambda x, dim: x.max(axis=dim)
-
-    yaw = cvtAlphaToYaw(alpha, center[..., 0], calib[..., 0, 2], calib[..., 0, 0])
-    corners_3d = get3DCorners(dim, yaw)
-    # half of the object's extent along the depth axis: (max - min) / 2
-    dist_thresh = (
-        lib_max(corners_3d[..., 2], -1) - lib_min(corners_3d[..., 2], -1)
-    ) / 2.0
-    return dist_thresh
+def adaptiveHalfWidth(extent, scale, cfg):
+    """Apply the same Laplace scale margin and metric limits in both paths."""
+    width = extent + cfg.FRUSTUM_SIGMA_K * scale
+    clip = torch.clamp if isinstance(width, torch.Tensor) else np.clip
+    return clip(width, cfg.FRUSTUM_THRESH_MIN, cfg.FRUSTUM_THRESH_MAX)
 
 
 def getPcFrustumHeatmap(output, pc_dep, calib, config):
@@ -344,10 +343,12 @@ def getPcFrustumHeatmap(output, pc_dep, calib, config):
     widthHeight = output["widthHeight"]
     pc_hm = torch.zeros_like(pc_dep)
 
-    batch, nClass, _, _ = heatmap.size()
-    _, indices, classes, ys, xs = topk(heatmap, K=K)
-    xs = xs.view(batch, K, 1) + 0.5
-    ys = ys.view(batch, K, 1) + 0.5
+    batch = heatmap.size(0)
+    _, indices, _, ys, xs = topk(heatmap, K=K)
+    # Use the same subpixel center as the 2D decoder.
+    reg = transposeAndGetFeature(output["reg"], indices)
+    xs = xs.unsqueeze(-1) + reg[..., 0:1]
+    ys = ys.unsqueeze(-1) + reg[..., 1:2]
     calib = calib.view(batch, 3, 4)
 
     ## get estimated depths
@@ -385,21 +386,18 @@ def getPcFrustumHeatmap(output, pc_dep, calib, config):
         logSigma = transposeAndGetFeature(output["uncertainty"].detach(), indices)
         logSigma = torch.clamp(logSigma.view(batch, K), min=-10, max=10)
         sigma = torch.exp(logSigma)  # B x K, meters
-        distanceThreshold = torch.clamp(
-            distanceThreshold + config.MODEL.FRUSTUM_SIGMA_K * sigma,
-            min=config.MODEL.FRUSTUM_THRESH_MIN,
-            max=config.MODEL.FRUSTUM_THRESH_MAX,
-        )
+        distanceThreshold = adaptiveHalfWidth(distanceThreshold, sigma, config.MODEL)
 
-    # Draw heatmap
-    for batch in range(len(bboxes)):
-        for i in range(len(bboxes[batch])):
+    # Transfer slice coordinates together to avoid four device syncs per box.
+    bounds = bboxes.detach().cpu().tolist()
+    for batch_idx, boxes in enumerate(bounds):
+        for i, bbox in enumerate(boxes):
             cvtPcDepthToHeatmap(
-                pc_hm[batch],
-                pc_dep[batch],
-                depth[batch, i],
-                bboxes[batch, i],
-                distanceThreshold[batch, i],
+                pc_hm[batch_idx],
+                pc_dep[batch_idx],
+                depth[batch_idx, i],
+                bbox,
+                distanceThreshold[batch_idx, i],
                 config.DATASET.MAX_PC_DIST,
             )
 
@@ -421,65 +419,29 @@ def cvtPcDepthToHeatmap(pc_hm, pc_dep, depth, bbox, distanceThreshold, max_pc_di
     Returns:
         None
     """
-    if isinstance(pc_hm, torch.Tensor):
-        lib, toArray, nonzero = (
-            torch,
-            torch.tensor,
-            lambda x: torch.nonzero(x, as_tuple=True),
-        )
-    else:
-        lib, toArray, nonzero = (np, np.array, np.nonzero)
-
-    if isinstance(depth, list) and len(depth) > 0:
+    # Negative slice offsets would wrap to the opposite image edge.
+    height, width = pc_dep.shape[-2:]
+    x1, y1, x2, y2 = map(float, bbox)
+    if x2 <= x1 or y2 <= y1 or x2 < 0 or y2 < 0 or x1 >= width or y1 >= height:
+        return
+    left, top = max(0, int(x1)), max(0, int(y1))
+    right, bottom = min(width, math.ceil(x2) + 1), min(height, math.ceil(y2) + 1)
+    roi = pc_dep[:, top:bottom, left:right]
+    z = roi[0]
+    if isinstance(depth, list):
         depth = depth[0]
+    valid = (z > 0) & (abs(z - depth) < distanceThreshold)
+    matches = roi[:, valid]
+    if matches.shape[1] == 0:
+        return
 
-    center = toArray(
-        [(bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0], dtype=lib.float32
-    )
-    bbox_int = toArray(
-        [
-            int(lib.floor(bbox[0])),
-            int(lib.floor(bbox[1])),
-            int(lib.ceil(bbox[2])),
-            int(lib.ceil(bbox[3])),
-        ],
-        dtype=lib.int32,
-    )
-
-    roi = pc_dep[:, bbox_int[1] : bbox_int[3] + 1, bbox_int[0] : bbox_int[2] + 1]
-    pc_dep, vel_x, vel_z = roi
-
-    nonZeroIndex = nonzero(pc_dep)
-    if len(nonZeroIndex[0]) > 0:
-        nonZero_pc_dep = pc_dep[nonZeroIndex]
-        nonZero_vel_x = vel_x[nonZeroIndex]
-        nonZero_vel_z = vel_z[nonZeroIndex]
-
-        # Get points within distance threshold
-        within_thresh = (nonZero_pc_dep < depth + distanceThreshold) & (
-            nonZero_pc_dep > max(0, depth - distanceThreshold)
-        )
-        pc_dep_match = nonZero_pc_dep[within_thresh]
-        vel_x_match = nonZero_vel_x[within_thresh]
-        vel_z_match = nonZero_vel_z[within_thresh]
-
-        if len(pc_dep_match) > 0:
-            arg_min = lib.argmin(pc_dep_match)
-            dist = pc_dep_match[arg_min]
-            vx = vel_x_match[arg_min]
-            vz = vel_z_match[arg_min]
-            dist /= max_pc_dist  # normalize depth
-
-            w = bbox[2] - bbox[0]
-            w_interval = 0.3 * w  # Heatmap to box ratio is 0.3
-            w_min = max(0, int(center[0] - w_interval / 2.0))
-            w_max = int(center[0] + w_interval / 2.0)
-
-            h = bbox[3] - bbox[1]
-            h_interval = 0.3 * h  # Heatmap to box ratio is 0.3
-            h_min = max(0, int(center[1] - h_interval / 2.0))
-            h_max = int(center[1] + h_interval / 2.0)
-
-            pc_hm[0, h_min : h_max + 1, w_min : w_max + 1 + 1] = dist
-            pc_hm[1, h_min : h_max + 1, w_min : w_max + 1 + 1] = vx
-            pc_hm[2, h_min : h_max + 1, w_min : w_max + 1 + 1] = vz
+    # Keep CenterFusion's nearest return and both velocity components together.
+    point = matches[:, matches[0].argmin()]
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    dx, dy = 0.15 * (x2 - x1), 0.15 * (y2 - y1)
+    x0, xend = max(0, int(cx - dx)), min(width, int(cx + dx) + 1)
+    y0, yend = max(0, int(cy - dy)), min(height, int(cy + dy) + 1)
+    if x0 >= xend or y0 >= yend:
+        return
+    pc_hm[0, y0:yend, x0:xend] = point[0] / max_pc_dist
+    pc_hm[1:, y0:yend, x0:xend] = point[1:, None, None]
