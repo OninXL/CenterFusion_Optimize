@@ -23,8 +23,8 @@ def fusionDecode(outputs, outputSize=(112, 200), K=100):
     def gather(name):
         return transposeAndGetFeature(output[name], indices)
 
-    if "uncertainty" in output:
-        scores = scores * torch.exp(-torch.exp(gather("uncertainty").squeeze(-1)))
+    # The uncertainty head estimates a distance scale for association only.
+    # Keep the classification scores comparable to the CenterFusion baseline.
 
     centers = torch.stack((xs, ys), dim=-1)
     box_centers = torch.stack((xs * outputSize[1], ys * outputSize[0]), dim=-1)

@@ -111,7 +111,8 @@ class GenericLoss(torch.nn.Module):
                     "target": self.gatherLayerdata(batch["depth"], layerMask),
                 }
 
-                if self.training and self.config.TRAIN.UNCERTAINTY_LOSS:
+                # Association uses pre-fusion depth. Its scale must not fit depth2 errors.
+                if depthHead == "depth" and self.training and self.config.TRAIN.UNCERTAINTY_LOSS:
                     uncertainty = torch.clamp(output["uncertainty"], min=-10, max=10)
                     depthLoss, uncertaintyLoss = self.uncertainty(
                         **depthLossArgs, uncertainty=uncertainty
@@ -120,7 +121,7 @@ class GenericLoss(torch.nn.Module):
 
                 else:
                     depthLoss = self.L1Loss(**depthLossArgs)
-                    losses["total"] += depthLoss * self.config.weights["depth"]
+                    losses["total"] += depthLoss * self.config.weights[depthHead]
 
                 losses[depthHead] += depthLoss
 

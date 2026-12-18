@@ -188,15 +188,11 @@ class UncertaintyDepthLoss(nn.Module):
             uncertainty: (tensor) uncertainty of targets (B x K x 1)
         """
         loss = self.l1_loss(output, mask, ind, target, reduction="none")
-        sigmaLog = transposeAndGetFeature(uncertainty, ind)
-        sigma = torch.exp(-sigmaLog)
-        if mask.sum() == 0:
-            uncertaintyLoss = (loss * sigma + sigmaLog).mean()
-            loss = loss.mean()
-        else:
-            uncertaintyLoss = (loss * sigma + sigmaLog)[mask.bool()].mean()
-            loss = loss[mask.bool()].mean()
-        return loss, uncertaintyLoss
+        log_b = transposeAndGetFeature(uncertainty, ind).float()
+        # Empty batches must give a differentiable zero, including the log-scale term.
+        count = mask.sum().clamp_min(1)
+        nll = (loss.float() * torch.exp(-log_b) + log_b) * mask
+        return loss.sum() / count, nll.sum() / count
 
 
 class DecoupledLoss(nn.Module):

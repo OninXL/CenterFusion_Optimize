@@ -40,6 +40,9 @@ class CenterFusionHead(nn.Module):
 
         head = nn.Sequential(*layers)
         initConv2dWeights(head)
+        if name == "uncertainty":
+            # The original checkpoint lacks this head. Start with b = exp(0) = 1 m.
+            nn.init.zeros_(head[-1].weight)
         return head
 
     def forward(self, imgFeatures, pc_dep, calib, *, pc_hm=None):
