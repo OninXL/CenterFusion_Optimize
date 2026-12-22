@@ -602,9 +602,9 @@ class DLASeg(BaseModel):
 
         # freeze backbone network
         if config.MODEL.FREEZE_BACKBONE:
-            for model in [self.base, self.dla_up, self.ida_up]:
-                for param in model.parameters():
-                    param.requires_grad = False
+            self.base.requires_grad_(False)
+            self.dla_up.requires_grad_(False)
+            self.ida_up.requires_grad_(config.MODEL.DLA.TRAIN_IDA_UP)
 
         # Transform backbone to traced model
         if config.MODEL.NORM_EVAL:

@@ -69,15 +69,28 @@ class ModelWithLoss(L.LightningModule):
             if self.start_epoch >= step:
                 start_lr *= 0.1
 
-        parameters = self.model.parameters()
-        multiplier = self.config.TRAIN.UNCERTAINTY_LR_MULT
-        if self.config.TRAIN.UNCERTAINTY_LOSS and multiplier != 1:
-            scale_params = list(self.model.detectHead_0.uncertainty.parameters())
-            scale_ids = {id(p) for p in scale_params}
-            parameters = [
-                {"params": [p for p in parameters if id(p) not in scale_ids]},
-                {"params": scale_params, "lr": start_lr * multiplier},
-            ]
+        # Keep frozen parameters in the default group for scheduled unfreezing.
+        special = {}
+        if self.config.MODEL.DLA.TRAIN_IDA_UP:
+            special["ida_up"] = (self.model.ida_up, self.config.TRAIN.IDA_UP_LR_MULT)
+        if self.config.TRAIN.UNCERTAINTY_LOSS and self.config.TRAIN.UNCERTAINTY_LR_MULT != 1:
+            special["uncertainty"] = (
+                self.model.detectHead_0.uncertainty, self.config.TRAIN.UNCERTAINTY_LR_MULT
+            )
+        parameters = []
+        grouped = set()
+        for name, (module, multiplier) in special.items():
+            params = list(module.parameters())
+            grouped.update(id(p) for p in params)
+            parameters.append({"name": name, "params": params, "lr": start_lr * multiplier})
+        parameters.insert(0, {
+            "name": "default",
+            "params": [p for p in self.model.parameters() if id(p) not in grouped],
+            "lr": start_lr,
+        })
+        for group in parameters:
+            count = sum(p.numel() for p in group["params"] if p.requires_grad)
+            logging.info("Optimizer group %s: %d trainable, lr=%g", group["name"], count, group["lr"])
 
         # Configure optimizer
         if self.config.TRAIN.OPTIMIZER == "adam":
@@ -273,7 +286,8 @@ class ModelWithLoss(L.LightningModule):
     def on_train_epoch_start(self):
         self.resetAvgLossStats("train")
 
-        # Frozen feature extractors must retain pretrained BatchNorm statistics.
+        # Keep pretrained BN statistics even when fine-tuning IDAUp weights.
+        # eval() does not disable gradients for the trainable convolutions.
         if self.config.MODEL.FREEZE_BACKBONE and (
             self.config.MODEL.DEFREEZE == -1 or self.current_epoch <= self.config.MODEL.DEFREEZE
         ):

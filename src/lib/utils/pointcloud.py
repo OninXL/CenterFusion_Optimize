@@ -298,14 +298,32 @@ def get3DCorners(dim, yaw):
 
 
 def outputCalibration(calib, transform):
-    """Project the camera matrix onto the same grid as the radar and boxes."""
+    """
+    Project the camera matrix onto the same grid as the radar and boxes.
+    
+    Args:
+        calib: The calibration matrix. (B, 3, 4)
+        transform: The transformation matrix from the camera to the radar. (B, 4, 4)
+
+    Returns:
+        The projected calibration matrix. (B, 3, 4)
+    """
     projected = np.array(calib, dtype=np.float32, copy=True)
     projected[:2] = transform @ projected
     return projected
 
 
 def depthHalfExtent(dim, yaw):
-    """Half the camera-z span of an oriented box with dimensions [h, w, l]."""
+    """
+    Half the camera-z span of an oriented box with dimensions [h, w, l].
+    
+    Args:
+        dim: The dimensions of the object. (B, K, 3)
+        yaw: The rotation angle of the object. (B, K)
+
+    Returns:
+        The half-extent of the box along the camera-z axis. (B, K)
+    """
     lib = torch if isinstance(yaw, torch.Tensor) else np
     return 0.5 * (
         abs(dim[..., 2] * lib.sin(yaw)) + abs(dim[..., 1] * lib.cos(yaw))
@@ -313,7 +331,18 @@ def depthHalfExtent(dim, yaw):
 
 
 def getDistanceThresh(calib, center, dim, alpha):
-    """Use box centers and camera intrinsics expressed on the same output grid."""
+    """
+    Use box centers and camera intrinsics expressed on the same output grid.
+    
+    Args:
+        calib: The calibration matrix. (B, 3, 4)
+        center: The center of the object. (B, K, 2)
+        dim: The dimensions of the object. (B, K, 3)
+        alpha(float): The rotation angle of the object. (B, K, 1)
+
+    Returns:
+        The distance threshold for frustum association. (B, K)
+    """
     yaw = cvtAlphaToYaw(
         alpha.reshape(center.shape[:-1]), center[..., 0], calib[:, None, 0, 2],
         calib[:, None, 0, 0],
@@ -322,7 +351,17 @@ def getDistanceThresh(calib, center, dim, alpha):
 
 
 def adaptiveHalfWidth(extent, scale, cfg):
-    """Apply the same Laplace scale margin and metric limits in both paths."""
+    """
+    Apply the same Laplace scale margin and metric limits in both paths.
+    
+    Args:
+        extent: The half-width of the frustum. (B, K)
+        scale: The Laplace scale of the frustum. (B, K)
+        cfg: The configuration object.
+
+    Returns:
+        The adaptive half-width of the frustum. (B, K)
+    """
     width = extent + cfg.FRUSTUM_SIGMA_K * scale
     clip = torch.clamp if isinstance(width, torch.Tensor) else np.clip
     return clip(width, cfg.FRUSTUM_THRESH_MIN, cfg.FRUSTUM_THRESH_MAX)
@@ -345,13 +384,14 @@ def getPcFrustumHeatmap(output, pc_dep, calib, config):
 
     batch = heatmap.size(0)
     _, indices, _, ys, xs = topk(heatmap, K=K)
+
     # Use the same subpixel center as the 2D decoder.
     reg = transposeAndGetFeature(output["reg"], indices)
     xs = xs.unsqueeze(-1) + reg[..., 0:1]
     ys = ys.unsqueeze(-1) + reg[..., 1:2]
     calib = calib.view(batch, 3, 4)
 
-    ## get estimated depths
+    # get estimated depths
     depth = transposeAndGetFeature(output["depth"], indices)  # B x K x (C)
 
     # get topk bounding boxes

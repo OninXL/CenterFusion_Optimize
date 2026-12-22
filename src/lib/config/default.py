@@ -55,6 +55,7 @@ _Cfg.MODEL.K = 100                      # max number of output objects
 _Cfg.MODEL.INPUT_SIZE = (448, 800)
 
 _Cfg.MODEL.DLA = CN()
+_Cfg.MODEL.DLA.TRAIN_IDA_UP = False  # keep the final IDAUp trainable during backbone freezing
 _Cfg.MODEL.DLA.NODE = "DeformConv"      # [DeformConv | GlobalConv | Conv]
 
 _Cfg.LOSS_WEIGHTS = CN()
@@ -75,6 +76,7 @@ _Cfg.TRAIN.WARM_EPOCHS = 5          # Gradually warm-up(increase) learning rate
 _Cfg.TRAIN.RESUME = False
 _Cfg.TRAIN.OPTIMIZER = 'adam'
 _Cfg.TRAIN.LR = 2.5e-4
+_Cfg.TRAIN.IDA_UP_LR_MULT = 1.0     # scale the final aggregation layer's learning rate
 _Cfg.TRAIN.UNCERTAINTY_LR_MULT = 1.0  # optional faster learning for the new scale head
 _Cfg.TRAIN.LR_STEP = (50,)          # drop learning rate step
 _Cfg.TRAIN.CHECKPOINT_STEPS = 0     # optional rolling Lightning checkpoint during long epochs

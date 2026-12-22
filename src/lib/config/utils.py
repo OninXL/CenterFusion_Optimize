@@ -35,6 +35,14 @@ def updateConfig(config, args):
         raise ValueError("Frustum scale and margin must be non-negative")
     if config.DATASET.MAX_PC_DIST <= 0:
         raise ValueError("MAX_PC_DIST must be positive for radar normalization")
+    if config.TRAIN.IDA_UP_LR_MULT <= 0:
+        raise ValueError("IDA_UP_LR_MULT must be positive")
+    if model.DLA.TRAIN_IDA_UP and (model.ARCH != "dla" or not model.FREEZE_BACKBONE):
+        raise ValueError("TRAIN_IDA_UP is an exception to FREEZE_BACKBONE for DLA")
+    if config.TRAIN.IDA_UP_LR_MULT != 1 and not model.DLA.TRAIN_IDA_UP:
+        raise ValueError("IDA_UP_LR_MULT requires MODEL.DLA.TRAIN_IDA_UP")
+    if config.TRAIN.IDA_UP_LR_MULT != 1 and config.TRAIN.LR_SCHEDULER == "CLR":
+        raise ValueError("CLR overrides the per-group IDAUp learning rate")
     if config.TRAIN.UNCERTAINTY_LR_MULT <= 0:
         raise ValueError("UNCERTAINTY_LR_MULT must be positive")
     if config.TRAIN.BATCH_SIZE < len(config.GPUS) or config.TEST.BATCH_SIZE < len(config.GPUS):
