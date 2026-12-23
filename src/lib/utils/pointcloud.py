@@ -15,6 +15,15 @@ from pyquaternion import Quaternion
 from model.utils import topk, transposeAndGetFeature
 
 
+def packRadarPoints(pc_2d, pc_3d, max_points):
+    """Pack actual returns [u, v, camera z, vx, vz, RCS] on the output grid."""
+    count = min(pc_2d.shape[1], max_points)
+    points = np.zeros((max_points, 6), dtype=np.float32)
+    points[:count, :3] = pc_2d[:3, :count].T
+    points[:count, 3:] = pc_3d[[8, 9, 5], :count].T
+    return points
+
+
 def map_pointcloud_to_image(pc, cam_intrinsic, img_shape=(1600, 900)):
     """
     Map point cloud from camera coordinates to the image

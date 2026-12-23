@@ -25,6 +25,33 @@ def updateConfig(config, args):
     config.merge_from_list(args.opts)
 
     model = config.MODEL
+    if config.TRAIN.ASSOCIATION_LR_MULT <= 0:
+        raise ValueError("ASSOCIATION_LR_MULT must be positive")
+    if config.TRAIN.ASSOCIATION_LR_MULT != 1 and (
+        not model.SOFT_ASSOCIATION or config.TRAIN.LR_SCHEDULER == "CLR"
+    ):
+        raise ValueError("ASSOCIATION_LR_MULT requires soft association with StepLR")
+    if not 0 <= config.TRAIN.SOFT_GT_PROB <= 1:
+        raise ValueError("SOFT_GT_PROB must be in [0, 1]")
+    if config.TRAIN.SOFT_GT_PROB_FINAL != -1 and not 0 <= config.TRAIN.SOFT_GT_PROB_FINAL <= 1:
+        raise ValueError("SOFT_GT_PROB_FINAL must be -1 or in [0, 1]")
+    if max(config.TRAIN.SOFT_GT_PROB, config.TRAIN.SOFT_GT_PROB_FINAL) > 0 and not model.SOFT_ASSOCIATION:
+        raise ValueError("Soft GT proposal probability requires SOFT_ASSOCIATION")
+    if model.SOFT_VELOCITY_ONLY and not model.SOFT_REFINE_ONLY:
+        raise ValueError("SOFT_VELOCITY_ONLY requires SOFT_REFINE_ONLY")
+    if model.SOFT_REFINE_ONLY and not model.SOFT_ASSOCIATION:
+        raise ValueError("SOFT_REFINE_ONLY requires SOFT_ASSOCIATION")
+    if model.SOFT_ASSOCIATION:
+        if not model.FRUSTUM_ADAPTIVE:
+            raise ValueError("Soft association requires the adaptive depth scale")
+        if not 0 < model.SOFT_NULL_SCORE < 1 or not 0 < model.SOFT_RADAR_STD:
+            raise ValueError("Expected 0 < SOFT_NULL_SCORE < 1 and SOFT_RADAR_STD > 0")
+        if config.DATASET.MAX_PC < 1:
+            raise ValueError("Soft association requires MAX_PC >= 1")
+        if model.FRUSTUM_ALIGN_TRAIN and max(
+            config.TRAIN.SOFT_GT_PROB, config.TRAIN.SOFT_GT_PROB_FINAL
+        ) == 0:
+            raise ValueError("FRUSTUM_ALIGN_TRAIN requires a nonzero GT proposal probability")
     if config.TRAIN.FUSION_ONLY:
         if not model.LOAD_DIR:
             raise ValueError("FUSION_ONLY requires a trained first stage in MODEL.LOAD_DIR")
@@ -32,8 +59,9 @@ def updateConfig(config, args):
             model.DLA.TRAIN_DLA_UP or model.DLA.TRAIN_IDA_UP
         ):
             raise ValueError("FUSION_ONLY requires a frozen backbone and neck throughout training")
-        if model.FRUSTUM_ALIGN_TRAIN:
+        if model.FRUSTUM_ALIGN_TRAIN and not model.SOFT_ASSOCIATION:
             raise ValueError("FUSION_ONLY uses predicted associations. Disable FRUSTUM_ALIGN_TRAIN")
+    if config.TRAIN.FUSION_ONLY or model.SOFT_ASSOCIATION:
         if config.DATASET.SCALE or config.DATASET.RANDOM_CROP or config.DATASET.ROTATE:
             raise ValueError("Predicted association requires metric depth and unrotated camera axes")
     if model.FRUSTUM_ADAPTIVE and not config.TRAIN.UNCERTAINTY_LOSS:

@@ -31,6 +31,7 @@ from utils.pointcloud import (
     adaptiveHalfWidth,
     depthHalfExtent,
     outputCalibration,
+    packRadarPoints,
     cvtPcDepthToHeatmap,
 )
 from utils.ddd import get3dBox, project3DPoints, draw3DBox
@@ -189,6 +190,9 @@ class GenericDataset(torch.utils.data.Dataset):
         item.update(
             {"pc_2d": pc_2d, "pc_3d": pc_3d, "pc_N": pc_N, "pc_dep": pc_dep}
         )
+
+        if self.config.MODEL.SOFT_ASSOCIATION:
+            item["radar_points"] = packRadarPoints(pc_2d, pc_3d, self.config.DATASET.MAX_PC)
 
         # ====== Initialize the return variables ====== #
         target = {}
@@ -586,11 +590,12 @@ class GenericDataset(torch.utils.data.Dataset):
                 np.array(ann["yaw"]).reshape(1, 1),
             )
 
-        if self.config.TRAIN.FUSION_ONLY and "train" in self.split:
-            return
-
         # GT yaw is already in camera coordinates. Mirroring preserves the z span.
         distanceThreshold = depthHalfExtent(np.asarray(ann["dimension"]), ann["yaw"])
+        if "roi_extent" in item:
+            item["roi_extent"][i] = distanceThreshold
+        if "pc_hm" not in item:
+            return
         roiDepth = ann["depth"]
         modelCfg = self.config.MODEL
         if (

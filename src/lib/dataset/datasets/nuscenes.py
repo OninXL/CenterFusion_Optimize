@@ -297,7 +297,10 @@ class nuScenes(GenericDataset):
         """
         super(nuScenes, self).initReturn(item, target)
 
-        if not (self.config.TRAIN.FUSION_ONLY and "train" in self.split):
+        if "train" in self.split and self.config.MODEL.SOFT_ASSOCIATION:
+            if self.config.TRAIN.SOFT_GT_PROB:
+                item["roi_extent"] = np.zeros((self.max_objs, 1), np.float32)
+        elif not (self.config.TRAIN.FUSION_ONLY and "train" in self.split):
             item["pc_hm"] = np.zeros_like(item["pc_dep"])
 
         for head in ("nuscenes_att", "velocity"):

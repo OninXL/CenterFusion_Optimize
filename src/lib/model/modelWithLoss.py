@@ -52,7 +52,12 @@ class ModelWithLoss(L.LightningModule):
             batch["image"],
             pc_dep=batch["pc_dep"],
             calib=batch["calib_output"],
-            pc_hm=batch["pc_hm"] if self.training and not self.config.TRAIN.FUSION_ONLY else None,
+            pc_hm=batch.get("pc_hm") if self.training else None,
+            radar_points=batch.get("radar_points"),
+            targets=batch if self.training and max(
+                self.config.TRAIN.SOFT_GT_PROB,
+                self.config.TRAIN.SOFT_GT_PROB_FINAL,
+            ) > 0 else None,
         )
 
         if test:
@@ -71,6 +76,10 @@ class ModelWithLoss(L.LightningModule):
 
         # Keep frozen parameters in the default group for scheduled unfreezing.
         special = {}
+        if self.config.MODEL.SOFT_ASSOCIATION:
+            special["association"] = (
+                self.model.detectHead_0.association, self.config.TRAIN.ASSOCIATION_LR_MULT
+            )
         if self.config.MODEL.DLA.TRAIN_DLA_UP:
             special["dla_up"] = (self.model.dla_up, self.config.TRAIN.DLA_UP_LR_MULT)
         if self.config.MODEL.DLA.TRAIN_IDA_UP:
@@ -294,6 +303,24 @@ class ModelWithLoss(L.LightningModule):
 
     def on_train_epoch_start(self):
         self.resetAvgLossStats("train")
+
+        if self.config.MODEL.SOFT_ASSOCIATION:
+            initial_gt_prob = self.config.TRAIN.SOFT_GT_PROB
+            final_gt_prob = self.config.TRAIN.SOFT_GT_PROB_FINAL
+            if final_gt_prob >= 0:
+                progress = (self.current_epoch - self.start_epoch) / max(
+                    self.config.TRAIN.EPOCHS - 1, 1
+                )
+                progress = min(max(progress, 0.0), 1.0)
+                gt_probability = initial_gt_prob + progress * (
+                    final_gt_prob - initial_gt_prob
+                )
+            else:
+                gt_probability = initial_gt_prob
+            self.model.detectHead_0.association.gt_probability = gt_probability
+            logging.info(
+                "Soft association GT proposal probability: %.3f", gt_probability
+            )
 
         # Keep pretrained BN statistics even when fine-tuning the neck weights.
         # eval() does not disable gradients for the trainable convolutions.

@@ -13,7 +13,7 @@ from dataset import getDataset
 from utils.logger import WandbLogger
 from utils.utils import return_time
 from utils import ddd
-from utils.pointcloud import outputCalibration
+from utils.pointcloud import outputCalibration, packRadarPoints
 
 
 class Detector(object):
@@ -52,8 +52,13 @@ class Detector(object):
         grid_calibs = torch.from_numpy(np.stack([
             outputCalibration(meta["calib"], meta["transMatOutput"]) for meta in metas
         ])).to(self.device)
+        radar_points = None
+        if self.config.MODEL.SOFT_ASSOCIATION:
+            radar_points = torch.from_numpy(
+                np.stack([meta["radar_points"] for meta in metas])
+            ).to(self.device)
         (outputs, detects, decode_time), forward_time = self.process(
-            images, calibs=grid_calibs, pc_dep=pc_dep
+            images, calibs=grid_calibs, pc_dep=pc_dep, radar_points=radar_points
         )
 
         # Post-process
@@ -231,7 +236,7 @@ class Detector(object):
         for i, img_info in enumerate(img_infos):
             calib = np.asarray(img_info["calib"], dtype=np.float32)
             calibs.append(calib)
-            _, pc_3d, pc_dep = self.dataset.projectRadar(
+            pc_2d, pc_3d, pc_dep = self.dataset.projectRadar(
                 radar_pcs[i], imageOrigins[i], img_info, transMatInput, transMatOutput
             )
             pc_deps.append(pc_dep)
@@ -250,6 +255,8 @@ class Detector(object):
                 "transMatOutput": transMatOutput,
                 "pc_3d": pc_3d,
             }
+            if self.config.MODEL.SOFT_ASSOCIATION:
+                meta["radar_points"] = packRadarPoints(pc_2d, pc_3d, self.config.DATASET.MAX_PC)
             metas.append(meta)
 
         images = images.to(self.device)
@@ -320,7 +327,7 @@ class Detector(object):
 
     @return_time
     @torch.no_grad()
-    def process(self, images, calibs, pc_dep):
+    def process(self, images, calibs, pc_dep, radar_points=None):
         """
         Inference and decode the network output
 
@@ -343,7 +350,7 @@ class Detector(object):
                 K=config.MODEL.K,
             )
 
-        outputs = self.model(images, pc_dep=pc_dep, calib=calibs)
+        outputs = self.model(images, pc_dep=pc_dep, calib=calibs, radar_points=radar_points)
         detects, decode_time = decode(outputs, self.config)
 
         return outputs, detects, decode_time

@@ -36,11 +36,11 @@ class BaseModel(nn.Module):
     def img2feats(self, x):
         raise NotImplementedError
 
-    def forward(self, x, pc_dep, calib, *, pc_hm=None):
+    def forward(self, x, pc_dep, calib, *, pc_hm=None, radar_points=None, targets=None):
         """Fuse RGB images with projected radar [depth, vx, vz] at stride 4.
 
-        Joint training uses GT-associated pc_hm. Fusion-only training and
-        inference build it from proposals and the stride-4 calibration.
+        Soft association consumes individual projected radar points. Hard
+        association uses the training heatmap or the predicted frustums.
         """
         if pc_dep is None or calib is None:
             raise ValueError("CenterFusion requires radar pc_dep and camera calib")
@@ -49,9 +49,13 @@ class BaseModel(nn.Module):
             raise ValueError("pc_dep must have shape (batch, 3, image_height/4, image_width/4)")
         if calib.shape != (batch, 3, 4):
             raise ValueError("calib must have shape (batch, 3, 4)")
-        uses_gt = self.training and not self.config.TRAIN.FUSION_ONLY
+        uses_gt = self.training and not (
+            self.config.TRAIN.FUSION_ONLY or self.config.MODEL.SOFT_ASSOCIATION
+        )
         if uses_gt and (pc_hm is None or pc_hm.shape != pc_dep.shape):
             raise ValueError("Training requires pc_hm with the same shape as pc_dep")
 
         features = self.img2feats(x)
-        return [self.detectHead_0(features, pc_dep, calib, pc_hm=pc_hm)]
+        return [self.detectHead_0(
+            features, pc_dep, calib, pc_hm=pc_hm, radar_points=radar_points, targets=targets
+        )]

@@ -4,6 +4,7 @@ from torch import nn
 from config.utils import FUSION_HEADS
 from model.utils import initConv2dWeights, sigmoidDepth
 from utils import pointcloud as pc
+from .softAssociation import SoftAssociation
 
 
 class SigmoidHeatmap(nn.Module):
@@ -21,9 +22,13 @@ class CenterFusionHead(nn.Module):
         for name, outputs in config.heads.items():
             channels = image_channels + 3 if name in FUSION_HEADS else image_channels
             head = self._make_head(channels, config.head_conv[name], outputs, name)
-            if config.TRAIN.FUSION_ONLY and name in self.first_stage:
+            if config.TRAIN.FUSION_ONLY and (
+                name in self.first_stage or (config.MODEL.SOFT_VELOCITY_ONLY and name != "velocity")
+            ):
                 head.requires_grad_(False)
             self.add_module(name, head)
+        if config.MODEL.SOFT_ASSOCIATION:
+            self.association = SoftAssociation(image_channels, config)
 
     @staticmethod
     def _make_head(channels, widths, outputs, name):
@@ -47,19 +52,33 @@ class CenterFusionHead(nn.Module):
             nn.init.zeros_(head[-1].weight)
         return head
 
-    def forward(self, imgFeatures, pc_dep, calib, *, pc_hm=None):
+    def forward(self, imgFeatures, pc_dep, calib, *, pc_hm=None, radar_points=None, targets=None):
         y = {name: getattr(self, name)(imgFeatures) for name in self.first_stage}
         y["depth"] = sigmoidDepth(y["depth"])
         y["calib"] = calib
 
-        # Fusion-only fine-tuning uses the same predicted associations as deployment.
-        if not self.training or self.config.TRAIN.FUSION_ONLY:
+        model_cfg = self.config.MODEL
+        velocity_features = None
+        if model_cfg.SOFT_ASSOCIATION:
+            hard_map = None
+            if model_cfg.SOFT_VELOCITY_ONLY:
+                hard_map = pc.getPcFrustumHeatmap(y, pc_dep, calib, self.config)
+            soft_map, y["match_confidence"] = self.association(
+                imgFeatures, radar_points, y, calib, targets, pc_dep=pc_dep, hard_map=hard_map
+            )
+            if model_cfg.SOFT_VELOCITY_ONLY:
+                pc_hm = hard_map
+                velocity_features = torch.cat((imgFeatures, soft_map), dim=1)
+                y["velocity_pc_hm"] = soft_map
+            else:
+                pc_hm = soft_map
+        elif not self.training or self.config.TRAIN.FUSION_ONLY:
             pc_hm = pc.getPcFrustumHeatmap(y, pc_dep, calib, self.config)
 
-        # Both maps are generated on the same stride-4 grid as the DLA features.
         fused = torch.cat((imgFeatures, pc_hm), dim=1)
         for name in FUSION_HEADS:
-            y[name] = getattr(self, name)(fused)
+            inputs = velocity_features if name == "velocity" and velocity_features is not None else fused
+            y[name] = getattr(self, name)(inputs)
 
         y["depthMap"] = y["depth2"]
         y["depth2"] = sigmoidDepth(y["depth2"])

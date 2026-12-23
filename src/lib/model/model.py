@@ -148,7 +148,18 @@ def loadModel(model, config):
         start_epoch = checkpoint["epoch"] + 1
     print("loaded {}, epoch {}".format(config.MODEL.LOAD_DIR, checkpoint["epoch"]))
 
-    if config.TRAIN.FUSION_ONLY:
+    if config.MODEL.SOFT_ASSOCIATION:
+        # Warm-start from a matching hard model, or restore every soft parameter.
+        weights = checkpoint["state_dict"]
+        prefix = "detectHead_0.association."
+        if not any(key.startswith(prefix) for key in weights):
+            if config.TRAIN.RESUME or config.EVAL:
+                raise ValueError("Soft evaluation/resume requires trained association weights")
+            logging.info("Initializing the new soft association module from scratch")
+            weights = dict(weights)
+            weights.update({k: v for k, v in model.state_dict().items() if k.startswith(prefix)})
+        model.load_state_dict(weights, strict=True)
+    elif config.TRAIN.FUSION_ONLY:
         # Frozen proposals must come from a complete, compatible checkpoint.
         model.load_state_dict(checkpoint["state_dict"], strict=True)
     elif checkpoint["state_dict"].keys() != model.state_dict().keys():

@@ -51,6 +51,11 @@ _Cfg.MODEL.FRUSTUM_THRESH_MIN = 1.0     # lower clamp of ROI half-width (meters)
 _Cfg.MODEL.FRUSTUM_THRESH_MAX = 10.0    # upper clamp of ROI half-width (meters)
 _Cfg.MODEL.FRUSTUM_ALIGN_TRAIN = False  # train-time ROI mimics inference: noisy GT depth + (size + k*b) half-width (needs FRUSTUM_ADAPTIVE)
 _Cfg.MODEL.FRUSTUM_TRAIN_SIGMA_REL = 0.05  # simulated Laplace scale b = rel * depth (stands in for exp(uncertainty) in the dataloader)
+_Cfg.MODEL.SOFT_ASSOCIATION = False   # score projected radar points individually
+_Cfg.MODEL.SOFT_VELOCITY_ONLY = False  # route soft features only to the velocity head
+_Cfg.MODEL.SOFT_REFINE_ONLY = False  # use soft features only where hard and soft maps agree on occupancy
+_Cfg.MODEL.SOFT_RADAR_STD = 0.5       # effective measurement noise in meters
+_Cfg.MODEL.SOFT_NULL_SCORE = 0.1      # minimum evidence for accepting a match
 _Cfg.MODEL.K = 100                      # max number of output objects
 _Cfg.MODEL.INPUT_SIZE = (448, 800)
 
@@ -85,6 +90,9 @@ _Cfg.TRAIN.CHECKPOINT_STEPS = 0     # optional rolling Lightning checkpoint duri
 _Cfg.TRAIN.SAVE_INTERVALS = 10      # interval to save model
 _Cfg.TRAIN.VAL_INTERVALS = 10       # number of epochs to run validation
 _Cfg.TRAIN.LR_SCHEDULER = "StepLR"     # ['CLR', 'StepLR']
+_Cfg.TRAIN.ASSOCIATION_LR_MULT = 1.0  # learning rate multiplier for the new query/key module
+_Cfg.TRAIN.SOFT_GT_PROB = 0.0         # per-image GT proposal probability for soft association
+_Cfg.TRAIN.SOFT_GT_PROB_FINAL = -1.0  # final probability; -1 keeps SOFT_GT_PROB fixed
 _Cfg.TRAIN.FUSION_ONLY = False      # train the second stage on frozen first-stage proposals
 _Cfg.TRAIN.UNCERTAINTY_LOSS = False # enable aleatoric uncertainty loss
 
