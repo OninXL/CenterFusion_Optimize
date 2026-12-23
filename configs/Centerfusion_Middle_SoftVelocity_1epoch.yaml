@@ -1,0 +1,40 @@
+# Full nuScenes split, velocity head and point association from cumulative epoch 4.
+NAME: CenterFusion_SoftVelocity_1epoch
+RANDOM_SEED: 4
+GPUS: [0]
+WORKERS: 3
+CUDNN:
+  BENCHMARK: false
+WANDB_RESUME: false
+DATASET:
+  TRAIN_SPLIT: train
+  VAL_SPLIT: val
+MODEL:
+  ARCH: dla
+  LOAD_DIR: output/CenterFusion_AdaptiveROI_IDAUp_3epochs/2026-12-21-10-51/model_3.pt
+  FREEZE_BACKBONE: true
+  DEFREEZE: -1
+  FRUSTUM_ADAPTIVE: true
+  FRUSTUM_ALIGN_TRAIN: true
+  FRUSTUM_TRAIN_SIGMA_REL: 0.05
+  SOFT_ASSOCIATION: true
+  SOFT_REFINE_ONLY: true
+  SOFT_VELOCITY_ONLY: true
+  SOFT_RADAR_STD: 0.5
+  SOFT_NULL_SCORE: 0.1
+TRAIN:
+  FUSION_ONLY: true
+  SOFT_GT_PROB: 0.5
+  UNCERTAINTY_LOSS: true
+  EPOCHS: 1
+  RESUME: false
+  BATCH_SIZE: 12
+  LR: 2.5e-6
+  ASSOCIATION_LR_MULT: 100.0
+  WARM_EPOCHS: 0
+  CHECKPOINT_STEPS: 1000
+  SAVE_INTERVALS: 1
+  VAL_INTERVALS: 1
+TEST:
+  BATCH_SIZE: 12
+  OFFICIAL_EVAL: false
