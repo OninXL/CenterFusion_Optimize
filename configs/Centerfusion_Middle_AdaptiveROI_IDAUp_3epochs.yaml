@@ -1,0 +1,39 @@
+# Continue from the first head-only epoch with a fresh AdamW optimizer.
+NAME: CenterFusion_AdaptiveROI_IDAUp_3epochs
+RANDOM_SEED: 1
+GPUS: [0]
+WORKERS: 3
+CUDNN:
+  BENCHMARK: false
+WANDB_RESUME: false
+DATASET:
+  TRAIN_SPLIT: train
+  VAL_SPLIT: val
+MODEL:
+  ARCH: dla
+  DLA:
+    TRAIN_IDA_UP: true
+  LOAD_DIR: output/CenterFusion_AdaptiveROI_1epoch/2026-12-18-18-16/model_1.pt
+  FREEZE_BACKBONE: true
+  DEFREEZE: -1
+  FRUSTUM_ADAPTIVE: true
+  FRUSTUM_ALIGN_TRAIN: true
+  FRUSTUM_SIGMA_K: 2.0
+  FRUSTUM_THRESH_MIN: 1.0
+  FRUSTUM_THRESH_MAX: 10.0
+  FRUSTUM_TRAIN_SIGMA_REL: 0.05
+TRAIN:
+  EPOCHS: 3
+  RESUME: false
+  BATCH_SIZE: 12
+  LR: 5e-6
+  IDA_UP_LR_MULT: 0.2
+  UNCERTAINTY_LR_MULT: 2.0
+  WARM_EPOCHS: 0
+  CHECKPOINT_STEPS: 1000
+  SAVE_INTERVALS: 1
+  VAL_INTERVALS: 1
+  UNCERTAINTY_LOSS: true
+TEST:
+  BATCH_SIZE: 12
+  OFFICIAL_EVAL: false

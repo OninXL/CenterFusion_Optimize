@@ -1,0 +1,35 @@
+# Branch from the best IDAUp checkpoint, cumulative epoch 4.
+NAME: CenterFusion_AdaptiveROI_Predicted_2epochs
+RANDOM_SEED: 3
+GPUS: [0]
+WORKERS: 3
+CUDNN:
+  BENCHMARK: false
+WANDB_RESUME: false
+DATASET:
+  TRAIN_SPLIT: train
+  VAL_SPLIT: val
+MODEL:
+  ARCH: dla
+  LOAD_DIR: output/CenterFusion_AdaptiveROI_IDAUp_3epochs/2026-12-21-10-51/model_3.pt
+  FREEZE_BACKBONE: true
+  DEFREEZE: -1
+  FRUSTUM_ADAPTIVE: true
+  FRUSTUM_ALIGN_TRAIN: false
+  FRUSTUM_SIGMA_K: 2.0
+  FRUSTUM_THRESH_MIN: 1.0
+  FRUSTUM_THRESH_MAX: 10.0
+TRAIN:
+  FUSION_ONLY: true
+  EPOCHS: 2
+  RESUME: false
+  BATCH_SIZE: 12
+  LR: 2.5e-6
+  WARM_EPOCHS: 0
+  CHECKPOINT_STEPS: 1000
+  SAVE_INTERVALS: 1
+  VAL_INTERVALS: 1
+  UNCERTAINTY_LOSS: true
+TEST:
+  BATCH_SIZE: 12
+  OFFICIAL_EVAL: false

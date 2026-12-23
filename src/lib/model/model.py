@@ -148,7 +148,10 @@ def loadModel(model, config):
         start_epoch = checkpoint["epoch"] + 1
     print("loaded {}, epoch {}".format(config.MODEL.LOAD_DIR, checkpoint["epoch"]))
 
-    if checkpoint["state_dict"].keys() != model.state_dict().keys():
+    if config.TRAIN.FUSION_ONLY:
+        # Frozen proposals must come from a complete, compatible checkpoint.
+        model.load_state_dict(checkpoint["state_dict"], strict=True)
+    elif checkpoint["state_dict"].keys() != model.state_dict().keys():
         model = elasticLoadStateDict(model, checkpoint["state_dict"])
     else:
         print(model.load_state_dict(checkpoint["state_dict"], strict=False))

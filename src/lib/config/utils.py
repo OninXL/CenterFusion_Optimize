@@ -25,6 +25,17 @@ def updateConfig(config, args):
     config.merge_from_list(args.opts)
 
     model = config.MODEL
+    if config.TRAIN.FUSION_ONLY:
+        if not model.LOAD_DIR:
+            raise ValueError("FUSION_ONLY requires a trained first stage in MODEL.LOAD_DIR")
+        if not model.FREEZE_BACKBONE or model.DEFREEZE != -1 or (
+            model.DLA.TRAIN_DLA_UP or model.DLA.TRAIN_IDA_UP
+        ):
+            raise ValueError("FUSION_ONLY requires a frozen backbone and neck throughout training")
+        if model.FRUSTUM_ALIGN_TRAIN:
+            raise ValueError("FUSION_ONLY uses predicted associations. Disable FRUSTUM_ALIGN_TRAIN")
+        if config.DATASET.SCALE or config.DATASET.RANDOM_CROP or config.DATASET.ROTATE:
+            raise ValueError("Predicted association requires metric depth and unrotated camera axes")
     if model.FRUSTUM_ADAPTIVE and not config.TRAIN.UNCERTAINTY_LOSS:
         raise ValueError("FRUSTUM_ADAPTIVE requires TRAIN.UNCERTAINTY_LOSS")
     if model.FRUSTUM_ALIGN_TRAIN and not model.FRUSTUM_ADAPTIVE:
@@ -35,14 +46,19 @@ def updateConfig(config, args):
         raise ValueError("Frustum scale and margin must be non-negative")
     if config.DATASET.MAX_PC_DIST <= 0:
         raise ValueError("MAX_PC_DIST must be positive for radar normalization")
-    if config.TRAIN.IDA_UP_LR_MULT <= 0:
-        raise ValueError("IDA_UP_LR_MULT must be positive")
-    if model.DLA.TRAIN_IDA_UP and (model.ARCH != "dla" or not model.FREEZE_BACKBONE):
-        raise ValueError("TRAIN_IDA_UP is an exception to FREEZE_BACKBONE for DLA")
-    if config.TRAIN.IDA_UP_LR_MULT != 1 and not model.DLA.TRAIN_IDA_UP:
-        raise ValueError("IDA_UP_LR_MULT requires MODEL.DLA.TRAIN_IDA_UP")
-    if config.TRAIN.IDA_UP_LR_MULT != 1 and config.TRAIN.LR_SCHEDULER == "CLR":
-        raise ValueError("CLR overrides the per-group IDAUp learning rate")
+    for module in ("DLA_UP", "IDA_UP"):
+        train_option = f"TRAIN_{module}"
+        rate_option = f"{module}_LR_MULT"
+        train_module = model.DLA[train_option]
+        multiplier = config.TRAIN[rate_option]
+        if multiplier <= 0:
+            raise ValueError(f"{rate_option} must be positive")
+        if train_module and (model.ARCH != "dla" or not model.FREEZE_BACKBONE):
+            raise ValueError(f"{train_option} is an exception to FREEZE_BACKBONE for DLA")
+        if multiplier != 1 and not train_module:
+            raise ValueError(f"{rate_option} requires MODEL.DLA.{train_option}")
+        if multiplier != 1 and config.TRAIN.LR_SCHEDULER == "CLR":
+            raise ValueError(f"CLR overrides the per-group {module} learning rate")
     if config.TRAIN.UNCERTAINTY_LR_MULT <= 0:
         raise ValueError("UNCERTAINTY_LR_MULT must be positive")
     if config.TRAIN.BATCH_SIZE < len(config.GPUS) or config.TEST.BATCH_SIZE < len(config.GPUS):

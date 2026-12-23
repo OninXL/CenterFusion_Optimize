@@ -52,7 +52,7 @@ class ModelWithLoss(L.LightningModule):
             batch["image"],
             pc_dep=batch["pc_dep"],
             calib=batch["calib_output"],
-            pc_hm=batch["pc_hm"] if self.training else None,
+            pc_hm=batch["pc_hm"] if self.training and not self.config.TRAIN.FUSION_ONLY else None,
         )
 
         if test:
@@ -71,9 +71,15 @@ class ModelWithLoss(L.LightningModule):
 
         # Keep frozen parameters in the default group for scheduled unfreezing.
         special = {}
+        if self.config.MODEL.DLA.TRAIN_DLA_UP:
+            special["dla_up"] = (self.model.dla_up, self.config.TRAIN.DLA_UP_LR_MULT)
         if self.config.MODEL.DLA.TRAIN_IDA_UP:
             special["ida_up"] = (self.model.ida_up, self.config.TRAIN.IDA_UP_LR_MULT)
-        if self.config.TRAIN.UNCERTAINTY_LOSS and self.config.TRAIN.UNCERTAINTY_LR_MULT != 1:
+        if (
+            not self.config.TRAIN.FUSION_ONLY
+            and self.config.TRAIN.UNCERTAINTY_LOSS
+            and self.config.TRAIN.UNCERTAINTY_LR_MULT != 1
+        ):
             special["uncertainty"] = (
                 self.model.detectHead_0.uncertainty, self.config.TRAIN.UNCERTAINTY_LR_MULT
             )
@@ -85,7 +91,10 @@ class ModelWithLoss(L.LightningModule):
             parameters.append({"name": name, "params": params, "lr": start_lr * multiplier})
         parameters.insert(0, {
             "name": "default",
-            "params": [p for p in self.model.parameters() if id(p) not in grouped],
+            "params": [
+                p for p in self.model.parameters()
+                if id(p) not in grouped and (p.requires_grad or not self.config.TRAIN.FUSION_ONLY)
+            ],
             "lr": start_lr,
         })
         for group in parameters:
@@ -286,7 +295,7 @@ class ModelWithLoss(L.LightningModule):
     def on_train_epoch_start(self):
         self.resetAvgLossStats("train")
 
-        # Keep pretrained BN statistics even when fine-tuning IDAUp weights.
+        # Keep pretrained BN statistics even when fine-tuning the neck weights.
         # eval() does not disable gradients for the trainable convolutions.
         if self.config.MODEL.FREEZE_BACKBONE and (
             self.config.MODEL.DEFREEZE == -1 or self.current_epoch <= self.config.MODEL.DEFREEZE

@@ -13,7 +13,7 @@ from model.decode import fusionDecode
 from model.losses import UncertaintyDepthLoss
 from utils.pointcloud import (
     adaptiveHalfWidth, cvtPcDepthToHeatmap, depthHalfExtent,
-    getDistanceThresh, outputCalibration,
+    drawFrustums, getDistanceThresh, outputCalibration,
 )
 
 
@@ -47,6 +47,31 @@ class AdaptiveROITest(unittest.TestCase):
             np.testing.assert_allclose(hm[:, 2, 1], [0.2, -4., 3.])
             self.assertEqual(float(hm[:, :, -1].sum()), 0.)
             self.assertEqual(radar[0, 2, 0], 12.)
+
+    def test_batched_frustums_match_sequential_drawing(self):
+        radar = torch.zeros(3, 3, 9, 11)
+        radar[0, :, 2, 1] = torch.tensor([12., 4., 8.])
+        radar[0, :, 2, 3] = torch.tensor([12., 5., 9.])
+        radar[0, :, 5, 5] = torch.tensor([24., 6., 10.])
+        radar[1, :, 0, 0] = torch.tensor([12., -2., 4.])
+        boxes = torch.tensor([
+            [-2., -2., 4., 4.], [0., 0., 8., 8.], [3., 1., 3., 4.],
+            [12., 0., 15., 6.], [0., 0., 8., 8.]
+        ]).repeat(3, 4, 1)
+        depth = torch.tensor([12., 12., 12., 12., 24.]).repeat(3, 4).unsqueeze(-1)
+        widths = torch.ones_like(depth[..., 0])
+        expected = torch.zeros_like(radar)
+        for i in range(len(radar)):
+            for j, box in enumerate(boxes[i]):
+                cvtPcDepthToHeatmap(
+                    expected[i], radar[i], depth[i, j], box, widths[i, j], 60.
+                )
+        result = drawFrustums(radar, boxes, depth, widths, 60.)
+        torch.testing.assert_close(result, expected, atol=0, rtol=0)
+        self.assertEqual(result[0, 1, 1, 1].item(), 4.)
+        self.assertEqual(result[0, 1, 4, 4].item(), 6.)
+        empty = torch.zeros_like(radar)
+        torch.testing.assert_close(drawFrustums(empty, boxes, depth, widths, 60.), empty)
 
     def test_empty_batch_no_scale_gradient(self):
         log_b = torch.ones(1, 1, 2, 2, requires_grad=True)

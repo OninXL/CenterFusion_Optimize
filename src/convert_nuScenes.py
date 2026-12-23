@@ -2,6 +2,7 @@
 """
 nuScenes pre-processing script.
 This file convert the nuScenes annotation into COCO format.
+The lidar module is temporarily commented out.
 """
 import os
 import json
@@ -26,10 +27,10 @@ from nuscenes.utils.data_classes import LidarPointCloud
 DEBUG = False
 
 SPLITS = {
-    "mini_val": "v1.0-mini",
-    "mini_train": "v1.0-mini",
-    # "train": "v1.0-trainval",
-    # "val": "v1.0-trainval",
+    # "mini_val": "v1.0-mini",
+    # "mini_train": "v1.0-mini",
+    "train": "v1.0-trainval",
+    "val": "v1.0-trainval",
     # "test": "v1.0-test",
 }
 
@@ -215,15 +216,15 @@ def exportBySplit(split):
             )
 
             # get lidar pointclouds
-            lidar_pcs, _ = LidarPointCloud.from_file_multisweep(
-                nusc, sample, "LIDAR_TOP", sensor_name, 1
-            )
-            lidar_pcs, _, _ = map_pointcloud_to_image(
-                lidar_pcs.points, camera_intrinsic
-            )
-            lidar_pcs_file = os.path.join(
-                LIDAR_PATH, sensor_name, f"{sample['token']}.bin"
-            )
+            # lidar_pcs, _ = LidarPointCloud.from_file_multisweep(
+            #     nusc, sample, "LIDAR_TOP", sensor_name, 1
+            # )
+            # lidar_pcs, _, _ = map_pointcloud_to_image(
+            #     lidar_pcs.points, camera_intrinsic
+            # )
+            # lidar_pcs_file = os.path.join(
+            #     LIDAR_PATH, sensor_name, f"{sample['token']}.bin"
+            # )
 
             # image information in COCO format
             image_info = {
@@ -251,8 +252,8 @@ def exportBySplit(split):
             if not DEBUG:
                 with open(radar_pcs_file, "wb") as f:
                     pickle.dump(all_radar_pcs.points.tolist(), f)
-                with open(lidar_pcs_file, "wb") as f:
-                    pickle.dump(lidar_pcs.tolist(), f)
+                # with open(lidar_pcs_file, "wb") as f:
+                #     pickle.dump(lidar_pcs.tolist(), f)
 
             anns = []
             for box in boxes:
@@ -461,10 +462,10 @@ def main():
         os.mkdir(RADAR_PATH)
         for cam in RADARS_FOR_CAMERA.keys():
             os.mkdir(os.path.join(RADAR_PATH, cam))
-    if not os.path.exists(LIDAR_PATH):
-        os.mkdir(LIDAR_PATH)
-        for cam in RADARS_FOR_CAMERA.keys():
-            os.mkdir(os.path.join(LIDAR_PATH, cam))
+    # if not os.path.exists(LIDAR_PATH):
+    #     os.mkdir(LIDAR_PATH)
+    #     for cam in RADARS_FOR_CAMERA.keys():
+    #         os.mkdir(os.path.join(LIDAR_PATH, cam))
 
     if DEBUG:
         exportBySplit("mini_val")

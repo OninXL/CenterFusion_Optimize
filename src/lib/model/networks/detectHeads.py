@@ -21,6 +21,8 @@ class CenterFusionHead(nn.Module):
         for name, outputs in config.heads.items():
             channels = image_channels + 3 if name in FUSION_HEADS else image_channels
             head = self._make_head(channels, config.head_conv[name], outputs, name)
+            if config.TRAIN.FUSION_ONLY and name in self.first_stage:
+                head.requires_grad_(False)
             self.add_module(name, head)
 
     @staticmethod
@@ -50,8 +52,8 @@ class CenterFusionHead(nn.Module):
         y["depth"] = sigmoidDepth(y["depth"])
         y["calib"] = calib
 
-        # Only training uses GT associations. Evaluation always recomputes them.
-        if not self.training:
+        # Fusion-only fine-tuning uses the same predicted associations as deployment.
+        if not self.training or self.config.TRAIN.FUSION_ONLY:
             pc_hm = pc.getPcFrustumHeatmap(y, pc_dep, calib, self.config)
 
         # Both maps are generated on the same stride-4 grid as the DLA features.

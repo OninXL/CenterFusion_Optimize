@@ -172,10 +172,14 @@ class GenericDataset(torch.utils.data.Dataset):
             rotateFactor,
             [self.config.MODEL.OUTPUT_SIZE[1], self.config.MODEL.OUTPUT_SIZE[0]],
         )
+        # A horizontally mirrored camera has a mirrored principal point.
+        grid_camera = calib.copy()
+        if isFliped:
+            grid_camera[0, 2] = img_info["width"] - 1 - calib[0, 2]
         item = {
             "image": self.transformInput(img, transMatInput),
             "calib": calib,
-            "calib_output": outputCalibration(calib, transMatOutput),
+            "calib_output": outputCalibration(grid_camera, transMatOutput),
         }
 
         # ====== Load Radar Point Cloud ====== #
@@ -581,6 +585,9 @@ class GenericDataset(torch.utils.data.Dataset):
                 np.array(ann["location"]).reshape(1, 1, 3),
                 np.array(ann["yaw"]).reshape(1, 1),
             )
+
+        if self.config.TRAIN.FUSION_ONLY and "train" in self.split:
+            return
 
         # GT yaw is already in camera coordinates. Mirroring preserves the z span.
         distanceThreshold = depthHalfExtent(np.asarray(ann["dimension"]), ann["yaw"])

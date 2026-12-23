@@ -297,7 +297,8 @@ class nuScenes(GenericDataset):
         """
         super(nuScenes, self).initReturn(item, target)
 
-        item["pc_hm"] = np.zeros_like(item["pc_dep"])
+        if not (self.config.TRAIN.FUSION_ONLY and "train" in self.split):
+            item["pc_hm"] = np.zeros_like(item["pc_dep"])
 
         for head in ("nuscenes_att", "velocity"):
             item[head] = np.zeros((self.max_objs, self.config.heads[head]), np.float32)

@@ -55,6 +55,7 @@ _Cfg.MODEL.K = 100                      # max number of output objects
 _Cfg.MODEL.INPUT_SIZE = (448, 800)
 
 _Cfg.MODEL.DLA = CN()
+_Cfg.MODEL.DLA.TRAIN_DLA_UP = False  # keep DLAUp trainable during backbone freezing
 _Cfg.MODEL.DLA.TRAIN_IDA_UP = False  # keep the final IDAUp trainable during backbone freezing
 _Cfg.MODEL.DLA.NODE = "DeformConv"      # [DeformConv | GlobalConv | Conv]
 
@@ -76,6 +77,7 @@ _Cfg.TRAIN.WARM_EPOCHS = 5          # Gradually warm-up(increase) learning rate
 _Cfg.TRAIN.RESUME = False
 _Cfg.TRAIN.OPTIMIZER = 'adam'
 _Cfg.TRAIN.LR = 2.5e-4
+_Cfg.TRAIN.DLA_UP_LR_MULT = 1.0     # scale the DLAUp learning rate
 _Cfg.TRAIN.IDA_UP_LR_MULT = 1.0     # scale the final aggregation layer's learning rate
 _Cfg.TRAIN.UNCERTAINTY_LR_MULT = 1.0  # optional faster learning for the new scale head
 _Cfg.TRAIN.LR_STEP = (50,)          # drop learning rate step
@@ -83,6 +85,7 @@ _Cfg.TRAIN.CHECKPOINT_STEPS = 0     # optional rolling Lightning checkpoint duri
 _Cfg.TRAIN.SAVE_INTERVALS = 10      # interval to save model
 _Cfg.TRAIN.VAL_INTERVALS = 10       # number of epochs to run validation
 _Cfg.TRAIN.LR_SCHEDULER = "StepLR"     # ['CLR', 'StepLR']
+_Cfg.TRAIN.FUSION_ONLY = False      # train the second stage on frozen first-stage proposals
 _Cfg.TRAIN.UNCERTAINTY_LOSS = False # enable aleatoric uncertainty loss
 
 _Cfg.TEST = CN()

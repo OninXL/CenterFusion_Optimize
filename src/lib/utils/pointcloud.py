@@ -380,7 +380,6 @@ def getPcFrustumHeatmap(output, pc_dep, calib, config):
     K = config.MODEL.K
     heatmap = output["heatmap"]
     widthHeight = output["widthHeight"]
-    pc_hm = torch.zeros_like(pc_dep)
 
     batch = heatmap.size(0)
     _, indices, _, ys, xs = topk(heatmap, K=K)
@@ -428,20 +427,70 @@ def getPcFrustumHeatmap(output, pc_dep, calib, config):
         sigma = torch.exp(logSigma)  # B x K, meters
         distanceThreshold = adaptiveHalfWidth(distanceThreshold, sigma, config.MODEL)
 
-    # Transfer slice coordinates together to avoid four device syncs per box.
-    bounds = bboxes.detach().cpu().tolist()
-    for batch_idx, boxes in enumerate(bounds):
-        for i, bbox in enumerate(boxes):
-            cvtPcDepthToHeatmap(
-                pc_hm[batch_idx],
-                pc_dep[batch_idx],
-                depth[batch_idx, i],
-                bbox,
-                distanceThreshold[batch_idx, i],
-                config.DATASET.MAX_PC_DIST,
-            )
+    return drawFrustums(pc_dep, bboxes, depth, distanceThreshold, config.DATASET.MAX_PC_DIST)
 
-    return pc_hm
+
+@torch.no_grad()
+def drawFrustums(pc_dep, boxes, depth, half_width, max_dist):
+    """
+    Batch the nearest-return rule used by cvtPcDepthToHeatmap on a stride-4 grid.
+    
+    Args:
+        pc_dep: point cloud depth feature map [depth, vel_x, vel_z]
+        boxes: bounding boxes [x1, y1, x2, y2]
+        depth: depth annotation
+        half_width: distance threshold
+        max_dist: maximum point cloud distance
+
+    Returns:
+        pc_hm: point cloud heatmap [depth, vel_x, vel_z]
+    """
+    batch, channels, height, width = pc_dep.shape
+    points = pc_dep.flatten(2)
+    occupied = points[:, 0] > 0
+    max_points = int(occupied.sum(dim=1).max())
+    if max_points == 0 or boxes.size(1) == 0:
+        return torch.zeros_like(pc_dep)
+
+    # Stable compaction preserves row-major order for returns at the same depth.
+    indices = (~occupied).int().argsort(dim=1, stable=True)[:, :max_points]
+    z = points[:, 0].gather(1, indices).unsqueeze(1)
+    px = (indices % width).unsqueeze(1)
+    py = (indices // width).unsqueeze(1)
+    x1, y1, x2, y2 = boxes.unbind(-1)
+    valid = (x2 > x1) & (y2 > y1) & (x2 >= 0) & (y2 >= 0) & (x1 < width) & (y1 < height)
+    inside = (
+        (px >= x1.floor().unsqueeze(-1)) & (px <= x2.ceil().unsqueeze(-1))
+        & (py >= y1.floor().unsqueeze(-1)) & (py <= y2.ceil().unsqueeze(-1))
+        & (z > 0) & ((z - depth).abs() < half_width.unsqueeze(-1))
+    )
+    nearest, offsets = z.expand_as(inside).masked_fill(~inside, torch.inf).min(dim=-1)
+    valid = valid & nearest.isfinite()
+    chosen = indices.gather(1, offsets).unsqueeze(1).expand(-1, channels, -1)
+    returns = points.gather(2, chosen)
+    returns[:, 0] /= max_dist
+
+    # Match the reference's Python float arithmetic and integer slice endpoints.
+    x1, y1, x2, y2 = boxes.double().unbind(-1)
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    dx, dy = 0.15 * (x2 - x1), 0.15 * (y2 - y1)
+    xs = torch.arange(width, device=boxes.device)
+    ys = torch.arange(height, device=boxes.device)
+    cols = (xs >= (cx - dx).long()[..., None]) & (xs <= (cx + dx).long()[..., None])
+    rows = (ys >= (cy - dy).long()[..., None]) & (ys <= (cy + dy).long()[..., None])
+
+    # A later proposal overwrites an earlier one in the original drawing loop.
+    # Chunk the output canvas to bound temporary memory on dense batches.
+    order = torch.arange(1, boxes.size(1) + 1, device=boxes.device, dtype=torch.int32) * valid
+    winner = torch.zeros((batch, height, width), dtype=torch.int32, device=boxes.device)
+    for start in range(0, boxes.size(1), 16):
+        block = slice(start, start + 16)
+        active = rows[:, block, :, None] & cols[:, block, None, :]
+        latest = (active * order[:, block, None, None]).amax(dim=1)
+        winner = torch.maximum(winner, latest)
+    source = torch.nn.functional.pad(returns, (1, 0))
+    lookup = winner.long().view(batch, 1, -1).expand(-1, channels, -1)
+    return source.gather(2, lookup).view_as(pc_dep)
 
 
 def cvtPcDepthToHeatmap(pc_hm, pc_dep, depth, bbox, distanceThreshold, max_pc_dist):
